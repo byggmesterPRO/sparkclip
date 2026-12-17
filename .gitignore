@@ -1,0 +1,27 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# Debug & Windows binaries
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Local runtime data & databases
+*.db
+*.db-wal
+*.db-shm
+/data/
+
+# Environment & secrets
+.env
+.env.*
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store

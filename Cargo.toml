@@ -1,0 +1,22 @@
+[package]
+name = "sparkclip"
+version = "0.1.0"
+edition = "2024"
+description = "Ultra-fast native Windows 11 clipboard, snippets, emoji & symbols manager built with Rust and Slint"
+license = "MIT"
+readme = "README.md"
+keywords = ["clipboard", "windows", "slint", "rust", "productivity"]
+categories = ["gui", "os::windows-apis"]
+
+[dependencies]
+slint = { version = "1.11", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-femtovg", "std"] }
+
+[build-dependencies]
+slint-build = "1.11"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
