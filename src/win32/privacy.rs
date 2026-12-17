@@ -1,0 +1,164 @@
+use std::path::Path;
+use std::sync::OnceLock;
+use windows::core::{w, PWSTR};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::DataExchange::{
+    GetClipboardData, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+struct PrivacyFormats {
+    exclude_monitor: u32,
+    can_include_history: u32,
+    viewer_ignore: u32,
+    concealed: u32,
+}
+
+fn privacy_formats() -> &'static PrivacyFormats {
+    static FORMATS: OnceLock<PrivacyFormats> = OnceLock::new();
+    FORMATS.get_or_init(|| unsafe {
+        PrivacyFormats {
+            exclude_monitor: RegisterClipboardFormatW(w!(
+                "ExcludeClipboardContentFromMonitorProcessing"
+            )),
+            can_include_history: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            viewer_ignore: RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
+            concealed: RegisterClipboardFormatW(w!("org.nspasteboard.ConcealedType")),
+        }
+    })
+}
+
+/// Must be called while the clipboard is open (`OpenClipboard` succeeded).
+pub unsafe fn is_open_clipboard_sensitive() -> bool {
+    let fmts = privacy_formats();
+
+    if fmts.exclude_monitor != 0 && IsClipboardFormatAvailable(fmts.exclude_monitor).is_ok() {
+        return true;
+    }
+    if fmts.viewer_ignore != 0 && IsClipboardFormatAvailable(fmts.viewer_ignore).is_ok() {
+        return true;
+    }
+    if fmts.concealed != 0 && IsClipboardFormatAvailable(fmts.concealed).is_ok() {
+        return true;
+    }
+    if fmts.can_include_history != 0 && IsClipboardFormatAvailable(fmts.can_include_history).is_ok()
+    {
+        if let Ok(handle) = GetClipboardData(fmts.can_include_history) {
+            let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let sz = GlobalSize(hmem);
+            if sz >= 4 {
+                let ptr = GlobalLock(hmem) as *const u32;
+                if !ptr.is_null() {
+                    let allowed = *ptr;
+                    let _ = GlobalUnlock(hmem);
+                    if allowed == 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `(exe_filename, friendly_display_name)` of the current foreground application.
+pub fn foreground_app_info() -> (String, String) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return (String::new(), "Windows".to_string());
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return (String::new(), "Windows".to_string());
+        }
+        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return (String::new(), "Windows".to_string());
+        };
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(proc);
+        if !ok || len == 0 {
+            return (String::new(), "Windows".to_string());
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = Path::new(&full)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let friendly = friendly_app_name(&exe);
+        (exe, friendly)
+    }
+}
+
+pub fn is_app_excluded(exe: &str, excluded: &[String]) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    excluded.iter().any(|e| e.eq_ignore_ascii_case(exe))
+}
+
+pub fn friendly_app_name(exe: &str) -> String {
+    match exe.to_ascii_lowercase().as_str() {
+        "code.exe" | "code - insiders.exe" => "VS Code".into(),
+        "chrome.exe" => "Chrome".into(),
+        "msedge.exe" => "Edge".into(),
+        "firefox.exe" => "Firefox".into(),
+        "brave.exe" => "Brave".into(),
+        "opera.exe" => "Opera".into(),
+        "vivaldi.exe" => "Vivaldi".into(),
+        "windowsterminal.exe" => "Terminal".into(),
+        "pwsh.exe" | "powershell.exe" => "PowerShell".into(),
+        "cmd.exe" => "Command Prompt".into(),
+        "explorer.exe" => "Explorer".into(),
+        "telegram.exe" => "Telegram".into(),
+        "discord.exe" => "Discord".into(),
+        "slack.exe" => "Slack".into(),
+        "notion.exe" => "Notion".into(),
+        "obsidian.exe" => "Obsidian".into(),
+        "figma.exe" => "Figma".into(),
+        "notepad.exe" => "Notepad".into(),
+        "notepad++.exe" => "Notepad++".into(),
+        "snippingtool.exe" | "screenclippinghost.exe" => "Snipping Tool".into(),
+        "flameshot.exe" => "Flameshot".into(),
+        "onenote.exe" => "OneNote".into(),
+        "winword.exe" => "Word".into(),
+        "excel.exe" => "Excel".into(),
+        "webstorm64.exe" => "WebStorm".into(),
+        "idea64.exe" => "IntelliJ IDEA".into(),
+        "rustrover64.exe" => "RustRover".into(),
+        "cursor.exe" => "Cursor".into(),
+        "antigravity.exe" => "Antigravity".into(),
+        "" => "Windows".into(),
+        other => {
+            let stem = other.strip_suffix(".exe").unwrap_or(other);
+            let mut chars = stem.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Windows".into(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_friendly_names_and_exclusions() {
+        assert_eq!(friendly_app_name("Code.exe"), "VS Code");
+        assert_eq!(friendly_app_name("WindowsTerminal.exe"), "Terminal");
+        assert!(is_app_excluded(
+            "keepassxc.exe",
+            &["KeePassXC.exe".to_string(), "1Password.exe".to_string()]
+        ));
+        assert!(!is_app_excluded("chrome.exe", &["KeePassXC.exe".to_string()]));
+    }
+}

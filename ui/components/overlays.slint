@@ -1,0 +1,341 @@
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ControlButton } from "common.slint";
+
+component MenuRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> shortcut: "";
+    in property <bool> checked: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-control;
+    opacity: enabled ? 1.0 : 0.42;
+    background: !enabled ? transparent
+        : ta.pressed ? Theme.pressed
+        : ta.has-hover ? (danger ? Theme.danger.with-alpha(0.12) : Theme.hover)
+        : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            colorize: danger ? Theme.danger : checked ? Theme.accent : Theme.secondary;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-family: Theme.ui-font;
+            font-size: 13px;
+            font-weight: checked ? Theme.medium : Theme.regular;
+            color: danger ? Theme.danger : checked ? Theme.accent : Theme.primary;
+            vertical-alignment: center;
+        }
+
+        if shortcut != "": Text {
+            text: root.shortcut;
+            font-family: Theme.ui-font;
+            font-size: 12px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+
+        if checked: Image {
+            source: @image-url("../../assets/icons/check.svg");
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.accent;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component FilterMenuOverlay inherits Rectangle {
+    in property <string> current-filter: "all";
+    callback select-filter(string);
+    callback dismiss();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        x: parent.width - self.width - 54px;
+        y: 52px;
+        width: 176px;
+        height: menu-box.preferred-height + 8px;
+        border-radius: 9px;
+        border-width: Theme.hairline;
+        border-color: Theme.border;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000048;
+
+        menu-box := VerticalLayout {
+            padding: 4px;
+            spacing: 1px;
+
+            MenuRow { icon: @image-url("../../assets/icons/clipboard.svg"); label: I18n.type-all; checked: current-filter == "all"; clicked => { root.select-filter("all"); } }
+            MenuRow { icon: @image-url("../../assets/icons/text.svg"); label: I18n.type-text; checked: current-filter == "text"; clicked => { root.select-filter("text"); } }
+            MenuRow { icon: @image-url("../../assets/icons/image.svg"); label: I18n.type-image; checked: current-filter == "image"; clicked => { root.select-filter("image"); } }
+            MenuRow { icon: @image-url("../../assets/icons/code.svg"); label: I18n.type-code; checked: current-filter == "code"; clicked => { root.select-filter("code"); } }
+            MenuRow { icon: @image-url("../../assets/icons/link.svg"); label: I18n.type-url; checked: current-filter == "url"; clicked => { root.select-filter("url"); } }
+            MenuRow { icon: @image-url("../../assets/icons/color.svg"); label: I18n.type-color; checked: current-filter == "color"; clicked => { root.select-filter("color"); } }
+            MenuRow { icon: @image-url("../../assets/icons/file.svg"); label: I18n.type-file; checked: current-filter == "file"; clicked => { root.select-filter("file"); } }
+        }
+    }
+}
+
+export component MoreMenuOverlay inherits Rectangle {
+    in property <bool> paused: false;
+    in property <bool> has-unpinned: true;
+    callback toggle-pause();
+    callback ask-clear();
+    callback open-shortcuts();
+    callback open-settings();
+    callback dismiss();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        x: parent.width - self.width - 12px;
+        y: parent.height - self.height - 48px;
+        width: 224px;
+        height: more-box.preferred-height + 8px;
+        border-radius: 9px;
+        border-width: Theme.hairline;
+        border-color: Theme.border;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000048;
+
+        more-box := VerticalLayout {
+            padding: 4px;
+            spacing: 1px;
+
+            MenuRow {
+                icon: paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg");
+                label: paused ? I18n.resume-recording : I18n.pause-recording;
+                clicked => { root.toggle-pause(); }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/clear.svg");
+                label: I18n.clear-unpinned-ellipsis;
+                danger: true;
+                enabled: root.has-unpinned;
+                clicked => { root.ask-clear(); }
+            }
+            Rectangle {
+                height: 9px;
+                Rectangle {
+                    x: 6px;
+                    y: 4px;
+                    width: parent.width - 12px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/keyboard.svg");
+                label: I18n.shortcuts;
+                shortcut: "F1";
+                clicked => { root.open-shortcuts(); }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/gear.svg");
+                label: I18n.settings;
+                shortcut: "Ctrl+,";
+                clicked => { root.open-settings(); }
+            }
+        }
+    }
+}
+
+export component ItemContextMenuOverlay inherits Rectangle {
+    in property <length> anchor-x: 120px;
+    in property <length> anchor-y: 160px;
+    in property <bool> is-image: false;
+    in property <bool> is-file: false;
+    in property <bool> is-pinned: false;
+
+    callback paste(bool);
+    callback preview();
+    callback copy();
+    callback toggle-pin();
+    callback delete-item();
+    callback dismiss();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        width: 214px;
+        height: ctx-box.preferred-height + 8px;
+        x: clamp(root.anchor-x, 8px, parent.width - self.width - 8px);
+        y: clamp(root.anchor-y, 8px, parent.height - self.height - 8px);
+        border-radius: 9px;
+        border-width: Theme.hairline;
+        border-color: Theme.border;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000048;
+
+        ctx-box := VerticalLayout {
+            padding: 4px;
+            spacing: 1px;
+
+            MenuRow {
+                icon: @image-url("../../assets/icons/enter.svg");
+                label: I18n.paste;
+                shortcut: "Enter";
+                clicked => { root.paste(false); }
+            }
+            if !is-image: MenuRow {
+                icon: @image-url("../../assets/icons/plain.svg");
+                label: I18n.as-text;
+                shortcut: "Shift+Enter";
+                clicked => { root.paste(true); }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/eye.svg");
+                label: I18n.preview;
+                shortcut: "Space";
+                clicked => { root.preview(); }
+            }
+            Rectangle {
+                height: 9px;
+                Rectangle {
+                    x: 6px;
+                    y: 4px;
+                    width: parent.width - 12px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/copy.svg");
+                label: is-file ? I18n.copy-path : I18n.copy;
+                shortcut: "Ctrl+C";
+                clicked => { root.copy(); }
+            }
+            MenuRow {
+                icon: is-pinned ? @image-url("../../assets/icons/pin-filled.svg") : @image-url("../../assets/icons/pin.svg");
+                label: is-pinned ? I18n.unpin : I18n.pin;
+                shortcut: "Ctrl+P";
+                checked: is-pinned;
+                clicked => { root.toggle-pin(); }
+            }
+            MenuRow {
+                icon: @image-url("../../assets/icons/trash.svg");
+                label: I18n.delete;
+                shortcut: "Del";
+                danger: true;
+                clicked => { root.delete-item(); }
+            }
+        }
+    }
+}
+
+export component ConfirmClearOverlay inherits Rectangle {
+    in property <int> count: 0;
+    callback cancel();
+    callback confirm();
+
+    width: 100%;
+    height: 100%;
+    background: #070b1480;
+
+    TouchArea {
+        clicked => { root.cancel(); }
+    }
+
+    Rectangle {
+        width: 340px;
+        height: dlg-box.preferred-height + 40px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-window;
+        border-width: Theme.hairline;
+        border-color: Theme.rim;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: #00000060;
+
+        TouchArea {} // block backdrop dismiss inside dialog
+
+        dlg-box := VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+
+            Text {
+                text: I18n.confirm-clear-title;
+                font-family: Theme.ui-font;
+                font-size: 18px;
+                font-weight: Theme.semibold;
+                color: Theme.primary;
+            }
+
+            Text {
+                text: I18n.uk
+                    ? ("Записів для видалення: " + root.count + ". Закріплені записи залишаться.")
+                    : (root.count + " items will be removed. Pinned items will stay.");
+                font-family: Theme.ui-font;
+                font-size: 14px;
+                color: Theme.secondary;
+                wrap: word-wrap;
+            }
+
+            Rectangle { height: 6px; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                ControlButton {
+                    horizontal-stretch: 1;
+                    text: I18n.cancel;
+                    clicked => { root.cancel(); }
+                }
+                ControlButton {
+                    horizontal-stretch: 1;
+                    text: I18n.clear;
+                    danger-filled: true;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}

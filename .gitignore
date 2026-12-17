@@ -1,6 +1,7 @@
 # Rust build artifacts
 /target
 Cargo.lock
+.cargo/config.toml
 
 # Debug & Windows binaries
 *.pdb

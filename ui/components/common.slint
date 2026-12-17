@@ -1,0 +1,207 @@
+import { Theme } from "../theme.slint";
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 18px;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> transparent-active: false;
+    callback clicked();
+
+    width: Theme.hit-size;
+    height: Theme.hit-size;
+    border-radius: Theme.radius-control;
+    opacity: enabled ? 1.0 : 0.42;
+
+    background: !enabled ? transparent
+        : ta.pressed ? Theme.pressed
+        : ta.has-hover ? (danger ? Theme.danger.with-alpha(0.12) : Theme.hover)
+        : (active && !transparent-active) ? Theme.selected
+        : transparent;
+
+    animate background { duration: Theme.hover-time; }
+
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: danger ? Theme.danger
+            : active ? Theme.accent
+            : ta.has-hover ? Theme.primary
+            : Theme.secondary;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ControlButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> danger-filled: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> font-size: 13px;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: (primary || danger-filled) ? 0px : Theme.hairline;
+    border-color: active ? Theme.selected-border : Theme.border;
+    opacity: enabled ? 1.0 : 0.42;
+
+    background: !enabled ? Theme.control
+        : primary ? (ta.pressed ? Theme.accent.darker(0.12) : ta.has-hover ? Theme.accent.brighter(0.08) : Theme.accent)
+        : danger-filled ? (ta.pressed ? Theme.danger.darker(0.12) : ta.has-hover ? Theme.danger.brighter(0.06) : Theme.danger)
+        : active ? Theme.selected
+        : ta.pressed ? Theme.pressed
+        : ta.has-hover ? (danger ? Theme.danger.with-alpha(0.12) : Theme.pressed)
+        : Theme.control;
+
+    animate background { duration: Theme.hover-time; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+
+        if has-icon: Image {
+            source: root.icon;
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: (primary || danger-filled) ? Theme.on-accent
+                : danger ? Theme.danger
+                : active ? Theme.accent
+                : Theme.primary;
+        }
+
+        Text {
+            text: root.text;
+            font-family: Theme.ui-font;
+            font-size: root.font-size;
+            font-weight: (primary || danger-filled) ? Theme.semibold : Theme.medium;
+            color: (primary || danger-filled) ? Theme.on-accent
+                : danger ? Theme.danger
+                : active ? Theme.accent
+                : Theme.primary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component KeyCap inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> subtle: false;
+    in property <bool> selected: false;
+
+    height: 20px;
+    min-width: 20px;
+    border-radius: Theme.radius-key;
+    border-width: Theme.hairline;
+    border-color: selected ? Theme.selected-border : Theme.border;
+    background: selected ? Theme.control : subtle ? transparent : Theme.control;
+
+    HorizontalLayout {
+        padding-left: has-icon ? 3px : 5px;
+        padding-right: has-icon ? 3px : 5px;
+        alignment: center;
+
+        if has-icon: Image {
+            source: root.icon;
+            width: 13px;
+            height: 13px;
+            y: (parent.height - self.height) / 2;
+            colorize: selected ? Theme.primary : Theme.secondary;
+        }
+
+        if !has-icon: Text {
+            text: root.label;
+            font-family: Theme.mono-font;
+            font-size: subtle ? 11.5px : 12px;
+            font-weight: Theme.regular;
+            color: selected ? Theme.primary : subtle ? Theme.muted : Theme.secondary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled();
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: Theme.hairline;
+    border-color: checked ? Theme.accent : Theme.muted;
+    background: checked ? Theme.accent : Theme.surface-inset;
+    animate background { duration: Theme.tab-time; }
+    animate border-color { duration: Theme.tab-time; }
+
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        y: 5px;
+        x: checked ? 23px : 5px;
+        background: checked ? Theme.on-accent : Theme.secondary;
+        animate x { duration: Theme.tab-time; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component SegmentButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    border-width: active ? Theme.hairline : 0px;
+    border-color: Theme.border;
+    background: active ? Theme.surface-raised : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.hover-time; }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        Text {
+            text: root.label;
+            font-family: Theme.ui-font;
+            font-size: 13px;
+            font-weight: active ? Theme.medium : Theme.regular;
+            color: active ? Theme.primary : Theme.secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

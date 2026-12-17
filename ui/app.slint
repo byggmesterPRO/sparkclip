@@ -1,16 +1,1252 @@
+import { Theme } from "theme.slint";
+import { I18n } from "i18n.slint";
+import { ClipRowData, CategoryTabData, GlyphRowData, PreviewData } from "models.slint";
+import { IconButton, KeyCap } from "components/common.slint";
+import { ClipRow } from "components/clip_row.slint";
+import { PickerView } from "components/picker_view.slint";
+import { PreviewView, EditorView } from "components/preview_view.slint";
+import { SettingsView, ExcludedAppsView, ShortcutsView } from "components/settings_view.slint";
+import { FilterMenuOverlay, MoreMenuOverlay, ItemContextMenuOverlay, ConfirmClearOverlay } from "components/overlays.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export { Theme, I18n, ClipRowData, CategoryTabData, GlyphRowData, PreviewData }
+
+component TabItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: Theme.tabs-height;
+    horizontal-stretch: 1;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-bottom: 5px;
+        spacing: 6px;
+        alignment: center;
+
+        Image {
+            source: root.icon;
+            width: 17px;
+            height: 17px;
+            y: (parent.height - 5px - self.height) / 2;
+            colorize: active ? Theme.accent : ta.has-hover ? Theme.primary : Theme.muted;
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.ui-font;
+            font-size: Theme.tab-text;
+            font-weight: active ? Theme.semibold : Theme.medium;
+            color: active ? Theme.accent : ta.has-hover ? Theme.primary : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+
+    // Bottom 3px accent indicator (110ms)
+    Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        width: active ? parent.width - 8px : 0px;
+        x: (parent.width - self.width) / 2;
+        border-radius: 3px;
+        background: Theme.accent;
+        opacity: active ? 1.0 : 0.0;
+        animate width { duration: Theme.tab-time; easing: ease-out; }
+        animate opacity { duration: Theme.tab-time; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component FooterHint inherits Rectangle {
+    in property <string> text;
+    in property <string> key1: "";
+    in property <image> icon1;
+    in property <bool> has-icon1: false;
+    in property <image> icon2;
+    in property <bool> has-icon2: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 6px;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: 3px;
+            alignment: center;
+            KeyCap {
+                y: (parent.height - self.height) / 2;
+                label: root.key1;
+                icon: root.icon1;
+                has-icon: root.has-icon1;
+            }
+            if has-icon2: KeyCap {
+                y: (parent.height - self.height) / 2;
+                icon: root.icon2;
+                has-icon: true;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-family: Theme.ui-font;
+            font-size: 12px;
+            color: ta.has-hover ? Theme.primary : Theme.secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "SparkClip";
-    width: 420px;
-    height: 560px;
-    background: #181a20;
+    width: Theme.window-width;
+    height: Theme.window-height;
+    background: transparent;
+    no-frame: true;
 
-    VerticalLayout {
-        alignment: center;
-        Text {
-            text: "SparkClip — ready for final UI concept";
-            color: #e2e8f0;
-            horizontal-alignment: center;
-            font-size: 15px;
+    // Navigation & state
+    in-out property <string> page: "list"; // list | preview | editor | settings | excluded | keys
+    in-out property <string> section: "history"; // history | pinned | emoji | symbols
+    in-out property <string> search-query: "";
+    in-out property <string> type-filter: "all";
+    in-out property <int> selected-index: 0;
+    in-out property <bool> paused: false;
+    in-out property <bool> pointer-active: true;
+    in-out property <length> list-scroll-y: 0px;
+    in-out property <length> picker-scroll-y: 0px;
+
+    // Appearance material
+    in property <string> material: "mica"; // mica | acrylic | solid
+
+    // Data models
+    in property <[ClipRowData]> clips;
+    in property <[CategoryTabData]> picker-categories;
+    in-out property <int> active-picker-category: 0;
+    in property <[GlyphRowData]> picker-rows;
+    in property <string> selected-glyph-name: "";
+    in property <string> selected-glyph-code: "";
+    in property <int> picker-total-count: 0;
+
+    // Preview & Editor
+    in property <PreviewData> preview-data;
+    in-out property <string> editor-text: "";
+    in-out property <float> preview-image-zoom: 1.0;
+    in-out property <bool> preview-image-fit: true;
+
+    // Settings state
+    in property <string> pref-hotkey: "Win+V";
+    in property <string> pref-position: "cursor";
+    in property <string> pref-lang: "uk";
+    in property <bool> pref-startup: false;
+    in property <string> pref-theme: "system";
+    in property <string> pref-material: "mica";
+    in property <string> pref-accent: "auto";
+    in property <int> pref-limit: 500;
+    in property <int> pref-days: 30;
+    in property <bool> pref-passwords: true;
+    in property <[string]> excluded-apps;
+    in property <string> db-summary: "";
+    in property <bool> has-unpinned: false;
+    in property <int> unpinned-count: 0;
+
+    // Overlays & Toasts
+    in-out property <string> active-overlay: ""; // "" | filter | more | context | confirm-clear
+    in-out property <length> context-x: 100px;
+    in-out property <length> context-y: 120px;
+    in-out property <bool> notice-visible: false;
+    in-out property <string> notice-text: "";
+    in-out property <bool> notice-error: false;
+    in-out property <bool> notice-has-undo: false;
+
+    property <bool> is-picker: section == "emoji" || section == "symbols";
+    property <bool> has-items: is-picker ? (picker-total-count > 0) : (clips.length > 0);
+    property <string> filter-label: type-filter == "text" ? I18n.type-text
+        : type-filter == "image" ? I18n.type-image
+        : type-filter == "code" ? I18n.type-code
+        : type-filter == "url" ? I18n.type-url
+        : type-filter == "color" ? I18n.type-color
+        : type-filter == "file" ? I18n.type-file
+        : I18n.type-all;
+
+    // Callbacks into Rust
+    callback section-changed(string);
+    callback search-changed(string);
+    callback filter-changed(string);
+    callback select-index(int);
+    callback move-selection(int); // -1, +1, -100 (home), +100 (end)
+    callback move-picker-vertical(int); // -1 up, +1 down
+    callback paste-clip(int, bool); // (index, plain_text)
+    callback paste-glyph(string);
+    callback paste-current-glyph();
+    callback copy-selected();
+    callback toggle-pin-clip(int);
+    callback delete-clip(int);
+    callback undo-delete();
+    callback open-preview(int);
+    callback open-editor();
+    callback open-external-preview();
+    callback paste-edited(string);
+    callback copy-edited(string);
+    callback picker-category-clicked(int);
+    callback toggle-pause();
+    callback confirm-clear-unpinned();
+    callback open-settings();
+    callback open-shortcuts();
+    callback open-excluded();
+    callback go-back();
+    callback dismiss-popup();
+
+    // Settings callbacks
+    callback cycle-hotkey();
+    callback cycle-position();
+    callback set-lang(string);
+    callback set-startup-toggle();
+    callback set-theme(string);
+    callback set-material(string);
+    callback set-accent(string);
+    callback cycle-limit();
+    callback cycle-days();
+    callback toggle-passwords();
+    callback add-excluded-app(string);
+    callback remove-excluded-app(int);
+
+    // Focus helper callable from Rust when popup opens
+    public function focus-search() {
+        if page == "list" {
+            search-input.focus();
+        } else {
+            root-focus.focus();
+        }
+    }
+
+    public function scroll-clip-into-view(y-top: length, row-h: length) {
+        let view-h = clips-scroll.visible-height;
+        let cur-top = -root.list-scroll-y;
+        if y-top < cur-top {
+            root.list-scroll-y = -y-top;
+        } else if y-top + row-h > cur-top + view-h {
+            root.list-scroll-y = -(y-top + row-h - view-h);
+        }
+    }
+
+    public function scroll-picker-to(y-offset: length) {
+        root.picker-scroll-y = -y-offset;
+    }
+
+    root-focus := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            root.pointer-active = false;
+
+            // Escape always works first
+            if ev.text == Key.Escape {
+                if root.active-overlay != "" {
+                    root.active-overlay = "";
+                    root.focus-search();
+                } else if root.page != "list" {
+                    root.go-back();
+                } else if root.search-query != "" {
+                    root.search-query = "";
+                    root.search-changed("");
+                } else {
+                    root.dismiss-popup();
+                }
+                return accept;
+            }
+
+            // While modal dialog or popup menu is open, ignore background hotkeys
+            if root.active-overlay != "" {
+                if ev.text == Key.F10 {
+                    root.active-overlay = "";
+                    return accept;
+                }
+                return reject;
+            }
+
+            // Editor shortcuts
+            if root.page == "editor" {
+                if ev.modifiers.control && ev.text == Key.Return {
+                    root.paste-edited(root.editor-text);
+                    return accept;
+                }
+                return reject;
+            }
+
+            // Settings / Excluded / Shortcuts pages
+            if root.page == "settings" || root.page == "excluded" || root.page == "keys" {
+                return reject;
+            }
+
+            // Preview shortcuts
+            if root.page == "preview" {
+                if ev.text == " " {
+                    root.go-back();
+                    return accept;
+                }
+                if ev.text == Key.Return {
+                    root.paste-clip(root.selected-index, ev.modifiers.shift);
+                    return accept;
+                }
+                if ev.text == Key.Delete {
+                    root.delete-clip(root.selected-index);
+                    return accept;
+                }
+                if ev.modifiers.control && (ev.text == "p" || ev.text == "P") {
+                    root.toggle-pin-clip(root.selected-index);
+                    return accept;
+                }
+                if ev.modifiers.control && (ev.text == "c" || ev.text == "C") {
+                    root.copy-selected();
+                    return accept;
+                }
+                if root.preview-data.kind == "image" {
+                    if ev.text == "+" || ev.text == "=" {
+                        if root.preview-image-fit {
+                            root.preview-image-fit = false;
+                            root.preview-image-zoom = 1.0;
+                        } else {
+                            root.preview-image-zoom = min(4.0, root.preview-image-zoom * 1.5);
+                        }
+                        return accept;
+                    }
+                    if ev.text == "-" {
+                        root.preview-image-fit = false;
+                        root.preview-image-zoom = max(0.25, root.preview-image-zoom / 1.5);
+                        return accept;
+                    }
+                    if ev.text == "0" {
+                        root.preview-image-fit = true;
+                        return accept;
+                    }
+                    if ev.text == "1" {
+                        root.preview-image-fit = false;
+                        root.preview-image-zoom = 1.0;
+                        return accept;
+                    }
+                }
+                return reject;
+            }
+
+            // === LIST PAGE SHORTCUTS ===
+
+            // Tab / Shift+Tab switches sections
+            if ev.text == Key.Tab || ev.text == Key.Backtab {
+                let back = ev.modifiers.shift || ev.text == Key.Backtab;
+                if !back {
+                    if root.section == "history" { root.section-changed("pinned"); }
+                    else if root.section == "pinned" { root.section-changed("emoji"); }
+                    else if root.section == "emoji" { root.section-changed("symbols"); }
+                    else { root.section-changed("history"); }
+                } else {
+                    if root.section == "history" { root.section-changed("symbols"); }
+                    else if root.section == "symbols" { root.section-changed("emoji"); }
+                    else if root.section == "emoji" { root.section-changed("pinned"); }
+                    else { root.section-changed("history"); }
+                }
+                return accept;
+            }
+
+            // Ctrl+, Settings | F1 Shortcuts | F4 Type Filter | F10 More / Shift+F10 Context
+            if ev.modifiers.control && ev.text == "," {
+                root.open-settings();
+                return accept;
+            }
+            if ev.text == Key.F1 {
+                root.open-shortcuts();
+                return accept;
+            }
+            if ev.text == Key.F4 && !root.is-picker && !ev.modifiers.alt {
+                root.active-overlay = "filter";
+                return accept;
+            }
+            if ev.text == Key.F10 {
+                if ev.modifiers.shift && !root.is-picker && root.clips.length > 0 {
+                    root.context-x = 180px;
+                    root.context-y = 140px;
+                    root.active-overlay = "context";
+                } else {
+                    root.active-overlay = "more";
+                }
+                return accept;
+            }
+
+            // Ctrl+P Pin/Unpin
+            if ev.modifiers.control && !root.is-picker && (ev.text == "p" || ev.text == "P") {
+                if root.clips.length > 0 {
+                    root.toggle-pin-clip(root.selected-index);
+                }
+                return accept;
+            }
+
+            // Ctrl+C Copy selected item when search box is empty (or Ctrl+Shift+C anytime)
+            if ev.modifiers.control && (ev.text == "c" || ev.text == "C") {
+                if root.search-query == "" || ev.modifiers.shift {
+                    root.copy-selected();
+                    return accept;
+                }
+            }
+
+            // Quick paste 1..9 (when query is empty or Alt+1..9)
+            if !root.is-picker && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift {
+                if ev.modifiers.alt || root.search-query == "" {
+                    if ev.text == "1" && root.clips.length >= 1 { root.paste-clip(0, false); return accept; }
+                    if ev.text == "2" && root.clips.length >= 2 { root.paste-clip(1, false); return accept; }
+                    if ev.text == "3" && root.clips.length >= 3 { root.paste-clip(2, false); return accept; }
+                    if ev.text == "4" && root.clips.length >= 4 { root.paste-clip(3, false); return accept; }
+                    if ev.text == "5" && root.clips.length >= 5 { root.paste-clip(4, false); return accept; }
+                    if ev.text == "6" && root.clips.length >= 6 { root.paste-clip(5, false); return accept; }
+                    if ev.text == "7" && root.clips.length >= 7 { root.paste-clip(6, false); return accept; }
+                    if ev.text == "8" && root.clips.length >= 8 { root.paste-clip(7, false); return accept; }
+                    if ev.text == "9" && root.clips.length >= 9 { root.paste-clip(8, false); return accept; }
+                }
+            }
+
+            // Arrow navigation
+            if ev.text == Key.DownArrow {
+                if root.is-picker { root.move-picker-vertical(1); }
+                else { root.move-selection(1); }
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                if root.is-picker { root.move-picker-vertical(-1); }
+                else { root.move-selection(-1); }
+                return accept;
+            }
+            if root.is-picker && root.search-query == "" && ev.text == Key.LeftArrow {
+                root.move-selection(-1);
+                return accept;
+            }
+            if root.is-picker && root.search-query == "" && ev.text == Key.RightArrow {
+                root.move-selection(1);
+                return accept;
+            }
+            if root.search-query == "" && ev.text == Key.Home {
+                root.move-selection(-10000);
+                return accept;
+            }
+            if root.search-query == "" && ev.text == Key.End {
+                root.move-selection(10000);
+                return accept;
+            }
+
+            // Enter / Shift+Enter
+            if ev.text == Key.Return {
+                if root.is-picker {
+                    root.paste-current-glyph();
+                } else if root.clips.length > 0 {
+                    root.paste-clip(root.selected-index, ev.modifiers.shift);
+                }
+                return accept;
+            }
+
+            // Space opens Quick Preview when query is empty (or Ctrl+Space anytime)
+            if ev.text == " " && !root.is-picker && root.clips.length > 0 {
+                if (!ev.modifiers.shift && root.search-query == "") || ev.modifiers.control {
+                    root.open-preview(root.selected-index);
+                    return accept;
+                }
+            }
+
+            // Delete removes item when query is empty (or Ctrl+Delete anytime)
+            if ev.text == Key.Delete && !root.is-picker && root.clips.length > 0 {
+                if root.search-query == "" || ev.modifiers.control {
+                    root.delete-clip(root.selected-index);
+                    return accept;
+                }
+            }
+
+            return reject;
+        }
+
+        // Main surface container (Mica / Acrylic / Solid + 12px Fluent rounding)
+        surface := Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-window;
+            border-width: Theme.hairline;
+            border-color: Theme.rim;
+            clip: true;
+
+            background: root.material == "solid" ? Theme.surface
+                : root.material == "acrylic" ? Theme.surface-acrylic
+                : Theme.surface-mica;
+
+            // Subtle Fluent sheen overlay
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(155deg, Theme.sheen 0%, transparent 68%);
+            }
+
+            // Pointer activity tracker
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: false;
+            }
+
+            // === MAIN LIST VIEW (always instantiated so focus & scroll stay 0ms instant) ===
+            VerticalLayout {
+                visible: root.page == "list";
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                // 1. SEARCH HEADER (58px)
+                Rectangle {
+                    height: Theme.search-height;
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 13px;
+                        padding-top: 3px;
+                        spacing: 8px;
+
+                        // Search icon
+                        Image {
+                            source: @image-url("../assets/icons/search.svg");
+                            width: 21px;
+                            height: 21px;
+                            y: (parent.height - 3px - self.height) / 2;
+                            colorize: Theme.secondary;
+                        }
+
+                        // Borderless search input
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 40px;
+                            y: (parent.height - 3px - self.height) / 2;
+
+                            if root.search-query == "": Text {
+                                width: 100%;
+                                height: 100%;
+                                vertical-alignment: center;
+                                text: root.section == "pinned" ? I18n.search-pinned
+                                    : root.section == "emoji" ? I18n.search-emoji
+                                    : root.section == "symbols" ? I18n.search-symbols
+                                    : I18n.search-history;
+                                font-family: Theme.ui-font;
+                                font-size: Theme.search;
+                                color: Theme.secondary.with-alpha(0.82);
+                                overflow: elide;
+                            }
+
+                            search-input := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                vertical-alignment: center;
+                                font-family: Theme.ui-font;
+                                font-size: Theme.search;
+                                color: Theme.primary;
+                                selection-background-color: Theme.accent;
+                                selection-foreground-color: Theme.on-accent;
+                                single-line: true;
+                                text <=> root.search-query;
+                                edited => {
+                                    root.search-changed(self.text);
+                                }
+                            }
+                        }
+
+                        // Erase query button
+                        if root.search-query != "": IconButton {
+                            y: (parent.height - 3px - self.height) / 2;
+                            width: 26px;
+                            height: 26px;
+                            icon: @image-url("../assets/icons/close.svg");
+                            icon-size: 16px;
+                            clicked => {
+                                root.search-query = "";
+                                root.search-changed("");
+                                search-input.focus();
+                            }
+                        }
+
+                        // Type filter dropdown trigger (History / Pinned only)
+                        if !root.is-picker: Rectangle {
+                            y: (parent.height - 3px - self.height) / 2;
+                            height: 30px;
+                            border-radius: Theme.radius-control;
+                            border-width: Theme.hairline;
+                            border-color: (root.type-filter != "all" || root.active-overlay == "filter")
+                                ? Theme.selected-border : Theme.border;
+                            background: (root.type-filter != "all" || root.active-overlay == "filter")
+                                ? Theme.selected
+                                : filter-ta.pressed ? Theme.pressed
+                                : filter-ta.has-hover ? Theme.pressed
+                                : Theme.control;
+                            animate background { duration: Theme.hover-time; }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 9px;
+                                spacing: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.filter-label;
+                                    font-family: Theme.ui-font;
+                                    font-size: 13px;
+                                    font-weight: Theme.medium;
+                                    color: (root.type-filter != "all" || root.active-overlay == "filter")
+                                        ? Theme.accent : Theme.secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                Image {
+                                    source: @image-url("../assets/icons/down.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: (root.type-filter != "all" || root.active-overlay == "filter")
+                                        ? Theme.accent : Theme.secondary;
+                                }
+                            }
+
+                            filter-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.active-overlay = root.active-overlay == "filter" ? "" : "filter";
+                                }
+                            }
+                        }
+
+                        // 1px×20px hairline divider
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            y: (parent.height - 3px - self.height) / 2;
+                            background: Theme.border;
+                        }
+
+                        // Settings gear button
+                        IconButton {
+                            y: (parent.height - 3px - self.height) / 2;
+                            icon: @image-url("../assets/icons/gear.svg");
+                            icon-size: 19px;
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+                }
+
+                // 2. TAB BAR (40px)
+                Rectangle {
+                    height: Theme.tabs-height;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 2px;
+
+                        TabItem {
+                            icon: @image-url("../assets/icons/clipboard.svg");
+                            label: I18n.tab-history;
+                            active: root.section == "history";
+                            clicked => { root.section-changed("history"); }
+                        }
+                        TabItem {
+                            icon: @image-url("../assets/icons/pin.svg");
+                            label: I18n.tab-pinned;
+                            active: root.section == "pinned";
+                            clicked => { root.section-changed("pinned"); }
+                        }
+                        TabItem {
+                            icon: @image-url("../assets/icons/smile.svg");
+                            label: I18n.tab-emoji;
+                            active: root.section == "emoji";
+                            clicked => { root.section-changed("emoji"); }
+                        }
+                        TabItem {
+                            icon: @image-url("../assets/icons/omega.svg");
+                            label: I18n.tab-symbols;
+                            active: root.section == "symbols";
+                            clicked => { root.section-changed("symbols"); }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+
+                // 3. PAUSE BANNER (when recording paused on History / Pinned)
+                if root.paused && !root.is-picker: Rectangle {
+                    height: 36px;
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 14px;
+                        spacing: 8px;
+
+                        Image {
+                            source: @image-url("../assets/icons/pause-filled.svg");
+                            width: 15px;
+                            height: 15px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.warning;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: I18n.recording-paused;
+                            font-family: Theme.ui-font;
+                            font-size: 13px;
+                            color: Theme.warning;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 26px;
+                            border-radius: Theme.radius-control;
+                            background: res-ta.has-hover ? Theme.hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: I18n.resume;
+                                    font-family: Theme.ui-font;
+                                    font-size: 13px;
+                                    font-weight: Theme.medium;
+                                    color: Theme.primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            res-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-pause(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+
+                // 4. RESULTS AREA (Clipboard list | Picker grid | Empty state)
+                Rectangle {
+                    vertical-stretch: 1;
+
+                    clips-scroll := ScrollView {
+                        visible: !root.is-picker && root.clips.length > 0;
+                        width: 100%;
+                        height: 100%;
+                        content-y <=> root.list-scroll-y;
+
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 0px;
+                            alignment: start;
+
+                            for clip[idx] in root.clips: ClipRow {
+                                item: clip;
+                                selected: idx == root.selected-index;
+                                pointer-active: root.pointer-active;
+                                activate => { root.paste-clip(idx, false); }
+                                select-only => { root.select-index(idx); }
+                                pin-clicked => { root.toggle-pin-clip(idx); }
+                                plain-clicked => { root.paste-clip(idx, true); }
+                                delete-clicked => { root.delete-clip(idx); }
+                                context-requested(mx, my) => {
+                                    root.select-index(idx);
+                                    root.context-x = mx + 20px;
+                                    root.context-y = clamp(120px + idx * 64px + root.list-scroll-y, 90px, 360px);
+                                    root.active-overlay = "context";
+                                }
+                            }
+                        }
+                    }
+
+                    if root.is-picker && root.picker-total-count > 0: PickerView {
+                        width: 100%;
+                        height: 100%;
+                        categories: root.picker-categories;
+                        active-category: root.active-picker-category;
+                        show-categories: root.search-query == "";
+                        rows: root.picker-rows;
+                        selected-glyph-index: root.selected-index;
+                        is-symbols: root.section == "symbols";
+                        scroll-y <=> root.picker-scroll-y;
+                        category-clicked(gi) => { root.picker-category-clicked(gi); }
+                        glyph-hovered(gi) => { root.select-index(gi); }
+                        glyph-activated(g) => { root.paste-glyph(g); }
+                    }
+
+                    // Empty State
+                    if !root.has-items: Rectangle {
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            padding: 24px;
+
+                            Image {
+                                source: (root.search-query != "" || root.type-filter != "all")
+                                    ? @image-url("../assets/icons/search.svg")
+                                    : root.section == "pinned" ? @image-url("../assets/icons/pin.svg")
+                                    : @image-url("../assets/icons/clipboard.svg");
+                                width: 36px;
+                                height: 36px;
+                                x: (parent.width - self.width) / 2;
+                                colorize: Theme.icon;
+                            }
+
+                            Text {
+                                text: (root.search-query != "" || root.type-filter != "all")
+                                    ? I18n.empty-no-match-title
+                                    : root.section == "pinned" ? I18n.empty-pinned-title
+                                    : I18n.empty-history-title;
+                                font-family: Theme.ui-font;
+                                font-size: 16px;
+                                font-weight: Theme.semibold;
+                                color: Theme.primary;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: (root.search-query != "" || root.type-filter != "all")
+                                    ? I18n.empty-no-match-desc
+                                    : root.section == "pinned" ? I18n.empty-pinned-desc
+                                    : I18n.empty-history-desc;
+                                font-family: Theme.ui-font;
+                                font-size: 13.5px;
+                                color: Theme.muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            if root.search-query != "" || root.type-filter != "all" || root.section == "pinned": HorizontalLayout {
+                                alignment: center;
+                                padding-top: 6px;
+
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: Theme.radius-control;
+                                    background: emp-ta.has-hover ? Theme.hover : transparent;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        Text {
+                                            text: (root.search-query != "" || root.type-filter != "all")
+                                                ? I18n.clear-search : I18n.empty-pinned-action;
+                                            font-family: Theme.ui-font;
+                                            font-size: 13.5px;
+                                            font-weight: Theme.medium;
+                                            color: Theme.accent;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    emp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if root.search-query != "" || root.type-filter != "all" {
+                                                root.search-query = "";
+                                                root.filter-changed("all");
+                                                root.search-changed("");
+                                            } else {
+                                                root.section-changed("history");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. FOOTER BAR (44px)
+                Rectangle {
+                    height: Theme.footer-height;
+                    background: Theme.surface-inset;
+
+                    Rectangle {
+                        y: 0px;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 12px;
+                        spacing: 12px;
+
+                        // Toast / Undo inline notification (replaces hints while active)
+                        if root.notice-visible: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            alignment: start;
+
+                            Image {
+                                source: root.notice-error
+                                    ? @image-url("../assets/icons/close.svg")
+                                    : @image-url("../assets/icons/check.svg");
+                                width: 17px;
+                                height: 17px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: root.notice-error ? Theme.danger : Theme.success;
+                            }
+
+                            Text {
+                                text: root.notice-text;
+                                font-family: Theme.ui-font;
+                                font-size: 13px;
+                                color: Theme.secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if root.notice-has-undo: Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 26px;
+                                border-radius: Theme.radius-control;
+                                background: undo-ta.has-hover ? Theme.hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: I18n.undo;
+                                        font-family: Theme.ui-font;
+                                        font-size: 13px;
+                                        font-weight: Theme.medium;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                undo-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.undo-delete(); }
+                                }
+                            }
+                        }
+
+                        // Normal footer hints (when no toast is active)
+                        if !root.notice-visible && !root.has-items: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            FooterHint {
+                                y: (parent.height - self.height) / 2;
+                                key1: "Esc";
+                                text: root.search-query != "" ? I18n.clear-search : I18n.close;
+                                clicked => {
+                                    if root.search-query != "" {
+                                        root.search-query = "";
+                                        root.search-changed("");
+                                    } else {
+                                        root.dismiss-popup();
+                                    }
+                                }
+                            }
+                        }
+
+                        if !root.notice-visible && root.has-items && !root.is-picker: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            alignment: start;
+
+                            FooterHint {
+                                y: (parent.height - self.height) / 2;
+                                icon1: @image-url("../assets/icons/upArrow.svg");
+                                has-icon1: true;
+                                icon2: @image-url("../assets/icons/downArrow.svg");
+                                has-icon2: true;
+                                text: I18n.select;
+                                clicked => { root.move-selection(1); }
+                            }
+
+                            FooterHint {
+                                y: (parent.height - self.height) / 2;
+                                icon1: @image-url("../assets/icons/enter.svg");
+                                has-icon1: true;
+                                text: I18n.paste;
+                                clicked => { root.paste-clip(root.selected-index, false); }
+                            }
+
+                            FooterHint {
+                                y: (parent.height - self.height) / 2;
+                                key1: "Space";
+                                text: I18n.preview;
+                                clicked => { root.open-preview(root.selected-index); }
+                            }
+                        }
+
+                        if !root.notice-visible && root.has-items && root.is-picker: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+                                alignment: start;
+
+                                Text {
+                                    text: root.selected-glyph-name;
+                                    font-family: Theme.ui-font;
+                                    font-size: 13px;
+                                    font-weight: Theme.medium;
+                                    color: Theme.primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "· " + root.selected-glyph-code;
+                                    font-family: Theme.mono-font;
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            FooterHint {
+                                y: (parent.height - self.height) / 2;
+                                icon1: @image-url("../assets/icons/enter.svg");
+                                has-icon1: true;
+                                text: I18n.paste;
+                                clicked => { root.paste-current-glyph(); }
+                            }
+                        }
+
+                        // More menu button (⋯)
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("../assets/icons/more.svg");
+                            icon-size: 20px;
+                            active: root.active-overlay == "more";
+                            clicked => {
+                                root.active-overlay = root.active-overlay == "more" ? "" : "more";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === INLINE QUICK PREVIEW ===
+            if root.page == "preview": PreviewView {
+                width: 100%;
+                height: 100%;
+                item: root.preview-data;
+                image-zoom <=> root.preview-image-zoom;
+                image-fit-mode <=> root.preview-image-fit;
+                back => { root.go-back(); }
+                paste(plain) => { root.paste-clip(root.selected-index, plain); }
+                copy => { root.copy-selected(); }
+                toggle-pin => { root.toggle-pin-clip(root.selected-index); }
+                open-editor => { root.open-editor(); }
+                open-external => { root.open-external-preview(); }
+            }
+
+            // === INLINE WORKING-COPY EDITOR ===
+            if root.page == "editor": EditorView {
+                width: 100%;
+                height: 100%;
+                text <=> root.editor-text;
+                is-code: root.preview-data.kind == "code";
+                back => { root.go-back(); }
+                paste-edited(t) => { root.paste-edited(t); }
+                copy-edited(t) => { root.copy-edited(t); }
+            }
+
+            // === INLINE SETTINGS ===
+            if root.page == "settings": SettingsView {
+                width: 100%;
+                height: 100%;
+                pref-hotkey: root.pref-hotkey;
+                pref-position: root.pref-position;
+                pref-lang: root.pref-lang;
+                pref-startup: root.pref-startup;
+                pref-theme: root.pref-theme;
+                pref-material: root.pref-material;
+                pref-accent: root.pref-accent;
+                pref-limit: root.pref-limit;
+                pref-days: root.pref-days;
+                pref-passwords: root.pref-passwords;
+                excluded-count: root.excluded-apps.length;
+                db-summary: root.db-summary;
+                has-unpinned: root.has-unpinned;
+
+                back => { root.go-back(); }
+                cycle-hotkey => { root.cycle-hotkey(); }
+                cycle-position => { root.cycle-position(); }
+                set-lang(l) => { root.set-lang(l); }
+                toggle-startup => { root.set-startup-toggle(); }
+                set-theme(th) => { root.set-theme(th); }
+                set-material(m) => { root.set-material(m); }
+                set-accent(a) => { root.set-accent(a); }
+                cycle-limit => { root.cycle-limit(); }
+                cycle-days => { root.cycle-days(); }
+                toggle-passwords => { root.toggle-passwords(); }
+                open-excluded => { root.open-excluded(); }
+                ask-clear => { root.active-overlay = "confirm-clear"; }
+            }
+
+            // === EXCLUDED APPS ===
+            if root.page == "excluded": ExcludedAppsView {
+                width: 100%;
+                height: 100%;
+                apps: root.excluded-apps;
+                back => { root.go-back(); }
+                add-app(exe) => { root.add-excluded-app(exe); }
+                remove-app(idx) => { root.remove-excluded-app(idx); }
+            }
+
+            // === SHORTCUTS CHEAT SHEET ===
+            if root.page == "keys": ShortcutsView {
+                width: 100%;
+                height: 100%;
+                hotkey: root.pref-hotkey;
+                back => { root.go-back(); }
+            }
+
+            // === FLOATING TOAST (when not on list page) ===
+            if root.notice-visible && root.page != "list": Rectangle {
+                height: 36px;
+                width: toast-row.preferred-width + 24px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - 104px;
+                border-radius: 8px;
+                border-width: Theme.hairline;
+                border-color: Theme.border;
+                background: Theme.surface-raised;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #00000048;
+
+                toast-row := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: center;
+
+                    Image {
+                        source: root.notice-error
+                            ? @image-url("../assets/icons/close.svg")
+                            : @image-url("../assets/icons/check.svg");
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: root.notice-error ? Theme.danger : Theme.success;
+                    }
+                    Text {
+                        text: root.notice-text;
+                        font-family: Theme.ui-font;
+                        font-size: 13px;
+                        color: Theme.primary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // === OVERLAYS ===
+            if root.active-overlay == "filter": FilterMenuOverlay {
+                current-filter: root.type-filter;
+                select-filter(f) => {
+                    root.active-overlay = "";
+                    root.filter-changed(f);
+                    root.focus-search();
+                }
+                dismiss => {
+                    root.active-overlay = "";
+                    root.focus-search();
+                }
+            }
+
+            if root.active-overlay == "more": MoreMenuOverlay {
+                paused: root.paused;
+                has-unpinned: root.has-unpinned;
+                toggle-pause => {
+                    root.active-overlay = "";
+                    root.toggle-pause();
+                }
+                ask-clear => {
+                    root.active-overlay = "confirm-clear";
+                }
+                open-shortcuts => {
+                    root.active-overlay = "";
+                    root.open-shortcuts();
+                }
+                open-settings => {
+                    root.active-overlay = "";
+                    root.open-settings();
+                }
+                dismiss => {
+                    root.active-overlay = "";
+                    root.focus-search();
+                }
+            }
+
+            if root.active-overlay == "context" && root.clips.length > 0 && root.selected-index < root.clips.length: ItemContextMenuOverlay {
+                anchor-x: root.context-x;
+                anchor-y: root.context-y;
+                is-image: root.clips[root.selected-index].kind == "image";
+                is-file: root.clips[root.selected-index].kind == "file";
+                is-pinned: root.clips[root.selected-index].pinned;
+                paste(plain) => {
+                    root.active-overlay = "";
+                    root.paste-clip(root.selected-index, plain);
+                }
+                preview => {
+                    root.active-overlay = "";
+                    root.open-preview(root.selected-index);
+                }
+                copy => {
+                    root.active-overlay = "";
+                    root.copy-selected();
+                }
+                toggle-pin => {
+                    root.active-overlay = "";
+                    root.toggle-pin-clip(root.selected-index);
+                }
+                delete-item => {
+                    root.active-overlay = "";
+                    root.delete-clip(root.selected-index);
+                }
+                dismiss => {
+                    root.active-overlay = "";
+                    root.focus-search();
+                }
+            }
+
+            if root.active-overlay == "confirm-clear": ConfirmClearOverlay {
+                count: root.unpinned-count;
+                cancel => {
+                    root.active-overlay = "";
+                    root.focus-search();
+                }
+                confirm => {
+                    root.active-overlay = "";
+                    root.confirm-clear-unpinned();
+                }
+            }
         }
     }
 }

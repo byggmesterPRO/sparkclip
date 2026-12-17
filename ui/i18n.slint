@@ -1,0 +1,99 @@
+export global I18n {
+    in property <bool> uk: true;
+
+    // Tabs
+    out property <string> tab-history: uk ? "Буфер" : "Clipboard";
+    out property <string> tab-pinned: uk ? "Закріплені" : "Pinned";
+    out property <string> tab-emoji: uk ? "Емодзі" : "Emoji";
+    out property <string> tab-symbols: uk ? "Символи" : "Symbols";
+
+    // Search placeholders
+    out property <string> search-history: uk ? "Пошук у буфері…" : "Search clipboard…";
+    out property <string> search-pinned: uk ? "Пошук у закріплених…" : "Search pinned…";
+    out property <string> search-emoji: uk ? "Пошук емодзі…" : "Search emoji…";
+    out property <string> search-symbols: uk ? "Символи та каомодзі…" : "Symbols and kaomoji…";
+
+    // Filter types
+    out property <string> type-all: uk ? "Усі" : "All";
+    out property <string> type-text: uk ? "Текст" : "Text";
+    out property <string> type-image: uk ? "Зображення" : "Images";
+    out property <string> type-code: uk ? "Код" : "Code";
+    out property <string> type-url: "URL";
+    out property <string> type-color: uk ? "Кольори" : "Colors";
+    out property <string> type-file: uk ? "Файли" : "Files";
+
+    // Pause banner
+    out property <string> recording-paused: uk ? "Запис на паузі" : "Recording paused";
+    out property <string> resume: uk ? "Відновити" : "Resume";
+    out property <string> pause-recording: uk ? "Призупинити запис" : "Pause recording";
+    out property <string> resume-recording: uk ? "Відновити запис" : "Resume recording";
+
+    // Footer & common actions
+    out property <string> select: uk ? "Вибір" : "Select";
+    out property <string> paste: uk ? "Вставити" : "Paste";
+    out property <string> as-text: uk ? "Як текст" : "As text";
+    out property <string> preview: uk ? "Перегляд" : "Preview";
+    out property <string> copy: uk ? "Копіювати" : "Copy";
+    out property <string> copy-path: uk ? "Копіювати шлях" : "Copy path";
+    out property <string> pin: uk ? "Закріпити" : "Pin";
+    out property <string> unpin: uk ? "Відкріпити" : "Unpin";
+    out property <string> delete: uk ? "Видалити" : "Delete";
+    out property <string> undo: uk ? "Повернути" : "Undo";
+    out property <string> cancel: uk ? "Скасувати" : "Cancel";
+    out property <string> clear: uk ? "Очистити" : "Clear";
+    out property <string> clear-unpinned-ellipsis: uk ? "Очистити незакріплене…" : "Clear unpinned…";
+    out property <string> clear-ellipsis: uk ? "Очистити…" : "Clear…";
+    out property <string> close: uk ? "Закрити" : "Close";
+    out property <string> clear-search: uk ? "Скинути пошук" : "Clear search";
+    out property <string> shortcuts: uk ? "Клавіші" : "Shortcuts";
+    out property <string> settings: uk ? "Налаштування" : "Settings";
+    out property <string> quick-preview: uk ? "Швидкий перегляд" : "Quick preview";
+    out property <string> editor: uk ? "Редактор" : "Editor";
+    out property <string> working-copy: uk ? "Копія запису" : "Working copy";
+
+    // Empty states
+    out property <string> empty-no-match-title: uk ? "Нічого не знайдено" : "No results";
+    out property <string> empty-no-match-desc: uk ? "Спробуйте інший запит або скиньте фільтри." : "Try another search or reset the filters.";
+    out property <string> empty-pinned-title: uk ? "Немає закріплених записів" : "No pinned items";
+    out property <string> empty-pinned-desc: uk ? "Натисніть Ctrl+P на записі в буфері, щоб зберегти його тут." : "Press Ctrl+P on a clipboard item to keep it here.";
+    out property <string> empty-pinned-action: uk ? "До буфера" : "Go to clipboard";
+    out property <string> empty-history-title: uk ? "Буфер порожній" : "Your clipboard is empty";
+    out property <string> empty-history-desc: uk ? "Скопійовані тексти, посилання й зображення з’являться тут." : "Copied text, links and images will appear here.";
+
+    // Confirm dialog
+    out property <string> confirm-clear-title: uk ? "Очистити незакріплене?" : "Clear unpinned items?";
+
+    // Settings headers & labels
+    out property <string> sec-general: uk ? "Загальні" : "General";
+    out property <string> sec-appearance: uk ? "Вигляд" : "Appearance";
+    out property <string> sec-privacy: uk ? "Історія та приватність" : "History & privacy";
+
+    out property <string> set-hotkey: uk ? "Гаряча клавіша" : "Shortcut";
+    out property <string> set-position: uk ? "Розташування" : "Position";
+    out property <string> set-language: uk ? "Мова" : "Language";
+    out property <string> set-startup: uk ? "Запускати разом із Windows" : "Start with Windows";
+
+    out property <string> set-theme: uk ? "Тема" : "Theme";
+    out property <string> theme-system: uk ? "Системна" : "System";
+    out property <string> theme-dark: uk ? "Темна" : "Dark";
+    out property <string> theme-light: uk ? "Світла" : "Light";
+
+    out property <string> set-material: uk ? "Матеріал" : "Material";
+    out property <string> set-accent: uk ? "Акцент" : "Accent";
+    out property <string> accent-auto: uk ? "Авто" : "Auto";
+
+    out property <string> set-limit: uk ? "Ліміт історії" : "History limit";
+    out property <string> set-retention: uk ? "Автоочищення" : "Auto-clear";
+    out property <string> set-passwords: uk ? "Ігнорувати паролі автоматично" : "Ignore passwords automatically";
+    out property <string> set-excluded: uk ? "Винятки для програм" : "Excluded apps";
+    out property <string> set-database: uk ? "База даних" : "Database";
+
+    out property <string> pos-cursor: uk ? "Біля курсора" : "At pointer";
+    out property <string> pos-caret: uk ? "Біля каретки" : "At caret";
+    out property <string> pos-center: uk ? "По центру" : "Center";
+    out property <string> pos-corner: uk ? "Знизу справа" : "Bottom right";
+
+    out property <string> excluded-hint: uk ? "Не зберігати записи, скопійовані з цих програм." : "Do not keep items copied from these apps.";
+    out property <string> add: uk ? "Додати" : "Add";
+    out property <string> version-hint: uk ? "SparkClip 0.1 · Нативний Rust + Slint · 0% CPU у фоні" : "SparkClip 0.1 · Native Rust + Slint · 0% idle CPU";
+}

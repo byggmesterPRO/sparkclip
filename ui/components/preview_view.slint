@@ -1,0 +1,502 @@
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { PreviewData } from "../models.slint";
+import { IconButton, ControlButton } from "common.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+
+export component SubHeader inherits Rectangle {
+    in property <string> title;
+    callback back();
+
+    height: Theme.search-height;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 32px;
+            height: parent.height;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/back.svg");
+                icon-size: 20px;
+                clicked => { root.back(); }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            font-family: Theme.ui-font;
+            font-size: Theme.title;
+            font-weight: Theme.semibold;
+            color: Theme.primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            text: "Esc";
+            font-family: Theme.mono-font;
+            font-size: 12px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component PreviewView inherits VerticalLayout {
+    in property <PreviewData> item;
+    in-out property <float> image-zoom: 1.0;
+    in-out property <bool> image-fit-mode: true;
+
+    callback back();
+    callback paste(bool);
+    callback copy();
+    callback toggle-pin();
+    callback open-editor();
+    callback open-external();
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.quick-preview;
+        back => { root.back(); }
+    }
+
+    // Metadata header strip
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 12px;
+
+        Image {
+            source: item.kind == "image" ? @image-url("../../assets/icons/image.svg")
+                : item.kind == "code" ? @image-url("../../assets/icons/code.svg")
+                : item.kind == "url" ? @image-url("../../assets/icons/link.svg")
+                : item.kind == "color" ? @image-url("../../assets/icons/color.svg")
+                : item.kind == "file" ? @image-url("../../assets/icons/file.svg")
+                : @image-url("../../assets/icons/text.svg");
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.icon;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: item.title;
+                font-family: Theme.ui-font;
+                font-size: 14px;
+                font-weight: Theme.semibold;
+                color: Theme.primary;
+                overflow: elide;
+            }
+            Text {
+                text: item.meta;
+                font-family: Theme.ui-font;
+                font-size: Theme.caption;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+    }
+
+    // Image preview with zoom controls
+    if item.kind == "image": VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        Rectangle {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+
+                stage := Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: Theme.surface-inset;
+                    clip: true;
+
+                    if image-fit-mode: Image {
+                        source: item.full-image;
+                        width: parent.width - 12px;
+                        height: parent.height - 12px;
+                        x: 6px;
+                        y: 6px;
+                        image-fit: contain;
+                    }
+
+                    if !image-fit-mode: ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        Image {
+                            source: item.full-image;
+                            width: max(64px, item.image-width * 1px * image-zoom);
+                            height: max(64px, item.image-height * 1px * image-zoom);
+                            image-fit: contain;
+                        }
+                    }
+
+                    TouchArea {
+                        double-clicked => {
+                            if image-fit-mode {
+                                root.image-fit-mode = false;
+                                root.image-zoom = 1.0;
+                            } else {
+                                root.image-fit-mode = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zoom toolbar (52px)
+        HorizontalLayout {
+            height: 52px;
+            alignment: center;
+            spacing: 8px;
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/minus.svg");
+                icon-size: 16px;
+                enabled: !image-fit-mode && image-zoom > 0.25;
+                clicked => {
+                    root.image-fit-mode = false;
+                    root.image-zoom = max(0.25, root.image-zoom / 1.5);
+                }
+            }
+
+            Rectangle {
+                width: 56px;
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius-control;
+                background: scale-ta.has-hover ? Theme.hover : transparent;
+                Text {
+                    text: image-fit-mode ? "Fit" : Math.round(image-zoom * 100) + "%";
+                    font-family: Theme.mono-font;
+                    font-size: 13px;
+                    color: Theme.primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                scale-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.image-fit-mode = false;
+                        root.image-zoom = 1.0;
+                    }
+                }
+            }
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/add.svg");
+                icon-size: 16px;
+                enabled: image-fit-mode || image-zoom < 4.0;
+                clicked => {
+                    if root.image-fit-mode {
+                        root.image-fit-mode = false;
+                        root.image-zoom = 1.0;
+                    } else {
+                        root.image-zoom = min(4.0, root.image-zoom * 1.5);
+                    }
+                }
+            }
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/fit.svg");
+                icon-size: 16px;
+                active: image-fit-mode;
+                clicked => { root.image-fit-mode = true; }
+            }
+        }
+    }
+
+    // Color preview
+    if item.kind == "color": Rectangle {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-row;
+                border-width: Theme.hairline;
+                border-color: Theme.border;
+                background: Theme.surface-inset;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 16px;
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 6px;
+                        background: item.swatch-color;
+                        border-width: Theme.hairline;
+                        border-color: #ffffff30;
+                    }
+
+                    Text {
+                        text: item.body;
+                        font-family: Theme.mono-font;
+                        font-size: 15px;
+                        color: Theme.primary;
+                    }
+                }
+            }
+        }
+    }
+
+    // File list preview
+    if item.kind == "file": Rectangle {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-row;
+                border-width: Theme.hairline;
+                border-color: Theme.border;
+                background: Theme.surface-inset;
+                clip: true;
+
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            text: item.file-dir;
+                            font-family: Theme.mono-font;
+                            font-size: 13px;
+                            color: Theme.secondary;
+                            wrap: word-wrap;
+                        }
+
+                        for f in item.files: HorizontalLayout {
+                            spacing: 10px;
+                            Image {
+                                source: @image-url("../../assets/icons/file.svg");
+                                width: 18px;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.icon;
+                            }
+                            Text {
+                                text: f;
+                                font-family: Theme.ui-font;
+                                font-size: 14px;
+                                color: Theme.primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Text / Code / URL preview
+    if item.kind != "image" && item.kind != "color" && item.kind != "file": Rectangle {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-row;
+                border-width: Theme.hairline;
+                border-color: Theme.border;
+                background: Theme.surface-inset;
+                clip: true;
+
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        alignment: start;
+
+                        Text {
+                            text: item.body;
+                            font-family: item.kind == "code" ? Theme.mono-font : Theme.ui-font;
+                            font-size: item.kind == "code" ? 13.5px : 15px;
+                            color: Theme.primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom action bar (60px)
+    Rectangle {
+        height: 60px;
+        background: Theme.surface-inset;
+
+        Rectangle {
+            y: 0px;
+            width: 100%;
+            height: 1px;
+            background: Theme.border;
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+
+            ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.paste;
+                icon: @image-url("../../assets/icons/enter.svg");
+                has-icon: true;
+                primary: true;
+                clicked => { root.paste(false); }
+            }
+
+            if item.kind != "image": ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.as-text;
+                clicked => { root.paste(true); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/copy.svg");
+                clicked => { root.copy(); }
+            }
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: item.pinned ? @image-url("../../assets/icons/pin-filled.svg") : @image-url("../../assets/icons/pin.svg");
+                active: item.pinned;
+                clicked => { root.toggle-pin(); }
+            }
+
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: item.kind == "file" ? @image-url("../../assets/icons/folder.svg")
+                    : item.kind == "image" ? @image-url("../../assets/icons/image.svg")
+                    : @image-url("../../assets/icons/edit.svg");
+                clicked => {
+                    if item.kind == "file" || item.kind == "image" {
+                        root.open-external();
+                    } else {
+                        root.open-editor();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component EditorView inherits VerticalLayout {
+    in-out property <string> text;
+    in property <bool> is-code: false;
+    callback back();
+    callback paste-edited(string);
+    callback copy-edited(string);
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.editor;
+        back => { root.back(); }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        background: Theme.surface-inset;
+
+        TextEdit {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            text <=> root.text;
+            font-size: is-code ? 14px : 15px;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        height: 60px;
+        background: Theme.surface-inset;
+
+        Rectangle {
+            y: 0px;
+            width: 100%;
+            height: 1px;
+            background: Theme.border;
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+
+            ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.paste;
+                primary: true;
+                clicked => { root.paste-edited(root.text); }
+            }
+
+            ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.copy;
+                clicked => { root.copy-edited(root.text); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            Text {
+                text: I18n.working-copy;
+                font-family: Theme.ui-font;
+                font-size: Theme.caption;
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

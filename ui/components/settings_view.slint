@@ -1,0 +1,636 @@
+import { Theme } from "../theme.slint";
+import { I18n } from "../i18n.slint";
+import { ControlButton, IconButton, KeyCap, SegmentButton, ToggleSwitch } from "common.slint";
+import { SubHeader } from "preview_view.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> subtitle: "";
+    min-height: 42px;
+    spacing: 8px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            font-family: Theme.ui-font;
+            font-size: 14px;
+            color: Theme.primary;
+            overflow: elide;
+        }
+        if subtitle != "": Text {
+            text: root.subtitle;
+            font-family: Theme.ui-font;
+            font-size: 12px;
+            color: Theme.muted;
+            overflow: elide;
+        }
+    }
+
+    @children
+}
+
+component AccentDot inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> selected: false;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: ta.has-hover ? Theme.hover : transparent;
+
+    if selected: Rectangle {
+        width: 26px;
+        height: 26px;
+        x: 2px;
+        y: 2px;
+        border-radius: 13px;
+        border-width: 1.5px;
+        border-color: root.swatch;
+        background: transparent;
+    }
+
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        x: 5px;
+        y: 5px;
+        border-radius: 10px;
+        background: root.swatch;
+        border-width: Theme.hairline;
+        border-color: Theme.border;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CycleChip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: Theme.hairline;
+    border-color: ta.has-hover ? Theme.muted : Theme.border;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.control;
+    animate background { duration: Theme.hover-time; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            font-family: Theme.ui-font;
+            font-size: 13px;
+            color: Theme.primary;
+            vertical-alignment: center;
+        }
+        Image {
+            source: @image-url("../../assets/icons/down.svg");
+            width: 13px;
+            height: 13px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.secondary;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    in property <string> pref-hotkey: "Win+V";
+    in property <string> pref-position: "cursor";
+    in property <string> pref-lang: "uk";
+    in property <bool> pref-startup: false;
+    in property <string> pref-theme: "system";
+    in property <string> pref-material: "mica";
+    in property <string> pref-accent: "auto";
+    in property <int> pref-limit: 500;
+    in property <int> pref-days: 30;
+    in property <bool> pref-passwords: true;
+    in property <int> excluded-count: 4;
+    in property <string> db-summary: "";
+    in property <bool> has-unpinned: false;
+
+    callback back();
+    callback cycle-hotkey();
+    callback cycle-position();
+    callback set-lang(string);
+    callback toggle-startup();
+    callback set-theme(string);
+    callback set-material(string);
+    callback set-accent(string);
+    callback cycle-limit();
+    callback cycle-days();
+    callback toggle-passwords();
+    callback open-excluded();
+    callback ask-clear();
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.settings;
+        back => { root.back(); }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 8px;
+            padding-bottom: 18px;
+            spacing: 0px;
+            alignment: start;
+
+            // SECTION 1: General
+            Text {
+                text: I18n.sec-general;
+                font-family: Theme.ui-font;
+                font-size: 12px;
+                font-weight: Theme.semibold;
+                color: Theme.muted;
+                height: 24px;
+                vertical-alignment: center;
+            }
+
+            SettingRow {
+                label: I18n.set-hotkey;
+                CycleChip {
+                    y: (parent.height - self.height) / 2;
+                    text: pref-hotkey == "Win+V" ? "Win + V"
+                        : pref-hotkey == "Alt+V" ? "Alt + V"
+                        : pref-hotkey;
+                    clicked => { root.cycle-hotkey(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-position;
+                CycleChip {
+                    y: (parent.height - self.height) / 2;
+                    text: pref-position == "cursor" ? I18n.pos-cursor
+                        : pref-position == "caret" ? I18n.pos-caret
+                        : pref-position == "center" ? I18n.pos-center
+                        : I18n.pos-corner;
+                    clicked => { root.cycle-position(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-language;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    border-radius: 7px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: Theme.surface-inset;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        SegmentButton {
+                            label: "Українська";
+                            active: pref-lang == "uk";
+                            clicked => { root.set-lang("uk"); }
+                        }
+                        SegmentButton {
+                            label: "English";
+                            active: pref-lang == "en";
+                            clicked => { root.set-lang("en"); }
+                        }
+                    }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-startup;
+                ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: pref-startup;
+                    toggled => { root.toggle-startup(); }
+                }
+            }
+
+            // Divider
+            Rectangle { height: 10px; }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 10px; }
+
+            // SECTION 2: Appearance
+            Text {
+                text: I18n.sec-appearance;
+                font-family: Theme.ui-font;
+                font-size: 12px;
+                font-weight: Theme.semibold;
+                color: Theme.muted;
+                height: 24px;
+                vertical-alignment: center;
+            }
+
+            SettingRow {
+                label: I18n.set-theme;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    border-radius: 7px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: Theme.surface-inset;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        SegmentButton {
+                            label: I18n.theme-system;
+                            active: pref-theme == "system";
+                            clicked => { root.set-theme("system"); }
+                        }
+                        SegmentButton {
+                            label: I18n.theme-dark;
+                            active: pref-theme == "dark";
+                            clicked => { root.set-theme("dark"); }
+                        }
+                        SegmentButton {
+                            label: I18n.theme-light;
+                            active: pref-theme == "light";
+                            clicked => { root.set-theme("light"); }
+                        }
+                    }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-material;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    border-radius: 7px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: Theme.surface-inset;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        SegmentButton {
+                            label: "Mica";
+                            active: pref-material == "mica";
+                            clicked => { root.set-material("mica"); }
+                        }
+                        SegmentButton {
+                            label: "Acrylic";
+                            active: pref-material == "acrylic";
+                            clicked => { root.set-material("acrylic"); }
+                        }
+                        SegmentButton {
+                            label: "Solid";
+                            active: pref-material == "solid";
+                            clicked => { root.set-material("solid"); }
+                        }
+                    }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-accent;
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: end;
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 28px;
+                        border-radius: Theme.radius-control;
+                        background: pref-accent == "auto" ? Theme.selected : auto-ta.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: I18n.accent-auto;
+                                font-family: Theme.ui-font;
+                                font-size: 13px;
+                                font-weight: pref-accent == "auto" ? Theme.medium : Theme.regular;
+                                color: pref-accent == "auto" ? Theme.accent : Theme.secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                        auto-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-accent("auto"); }
+                        }
+                    }
+
+                    AccentDot {
+                        y: (parent.height - self.height) / 2;
+                        swatch: Theme.accent-blue;
+                        selected: pref-accent == "blue";
+                        clicked => { root.set-accent("blue"); }
+                    }
+                    AccentDot {
+                        y: (parent.height - self.height) / 2;
+                        swatch: Theme.accent-iris;
+                        selected: pref-accent == "iris";
+                        clicked => { root.set-accent("iris"); }
+                    }
+                    AccentDot {
+                        y: (parent.height - self.height) / 2;
+                        swatch: Theme.accent-mint;
+                        selected: pref-accent == "mint";
+                        clicked => { root.set-accent("mint"); }
+                    }
+                    AccentDot {
+                        y: (parent.height - self.height) / 2;
+                        swatch: Theme.accent-rose;
+                        selected: pref-accent == "rose";
+                        clicked => { root.set-accent("rose"); }
+                    }
+                }
+            }
+
+            // Divider
+            Rectangle { height: 10px; }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 10px; }
+
+            // SECTION 3: History & Privacy
+            Text {
+                text: I18n.sec-privacy;
+                font-family: Theme.ui-font;
+                font-size: 12px;
+                font-weight: Theme.semibold;
+                color: Theme.muted;
+                height: 24px;
+                vertical-alignment: center;
+            }
+
+            SettingRow {
+                label: I18n.set-limit;
+                CycleChip {
+                    y: (parent.height - self.height) / 2;
+                    text: I18n.uk ? (pref-limit + " записів") : (pref-limit + " items");
+                    clicked => { root.cycle-limit(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-retention;
+                CycleChip {
+                    y: (parent.height - self.height) / 2;
+                    text: pref-days == 0 ? (I18n.uk ? "Ніколи" : "Never")
+                        : pref-days == 1 ? (I18n.uk ? "1 день" : "1 day")
+                        : I18n.uk ? (pref-days + " днів") : (pref-days + " days");
+                    clicked => { root.cycle-days(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-passwords;
+                ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: pref-passwords;
+                    toggled => { root.toggle-passwords(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-excluded;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 32px;
+                    border-radius: Theme.radius-control;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: excl-ta.pressed ? Theme.pressed : excl-ta.has-hover ? Theme.pressed : Theme.control;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        Text {
+                            text: root.excluded-count;
+                            font-family: Theme.ui-font;
+                            font-size: 13px;
+                            font-weight: Theme.medium;
+                            color: Theme.primary;
+                            vertical-alignment: center;
+                        }
+                        Image {
+                            source: @image-url("../../assets/icons/right.svg");
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.secondary;
+                        }
+                    }
+                    excl-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-excluded(); }
+                    }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-database;
+                subtitle: root.db-summary;
+                ControlButton {
+                    y: (parent.height - self.height) / 2;
+                    text: I18n.clear-ellipsis;
+                    danger: true;
+                    enabled: root.has-unpinned;
+                    clicked => { root.ask-clear(); }
+                }
+            }
+
+            // Footer hint
+            Rectangle { height: 10px; }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 10px; }
+
+            Text {
+                text: I18n.version-hint;
+                font-family: Theme.ui-font;
+                font-size: 12px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component ExcludedAppsView inherits VerticalLayout {
+    in property <[string]> apps;
+    in-out property <string> draft: "";
+    callback back();
+    callback add-app(string);
+    callback remove-app(int);
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.set-excluded;
+        back => { root.back(); }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            alignment: start;
+
+            Text {
+                text: I18n.excluded-hint;
+                font-family: Theme.ui-font;
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: Theme.radius-control;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: Theme.surface-inset;
+
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-family: Theme.mono-font;
+                        font-size: 13px;
+                        color: Theme.primary;
+                        text <=> root.draft;
+                        accepted => {
+                            if root.draft != "" {
+                                root.add-app(root.draft);
+                                root.draft = "";
+                            }
+                        }
+                    }
+
+                    if root.draft == "": Text {
+                        x: 10px;
+                        text: "example.exe";
+                        font-family: Theme.mono-font;
+                        font-size: 13px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ControlButton {
+                    text: I18n.add;
+                    clicked => {
+                        if root.draft != "" {
+                            root.add-app(root.draft);
+                            root.draft = "";
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            for app[idx] in apps: HorizontalLayout {
+                height: 38px;
+                alignment: space-between;
+
+                Text {
+                    text: app;
+                    font-family: Theme.mono-font;
+                    font-size: 13.5px;
+                    color: Theme.primary;
+                    vertical-alignment: center;
+                }
+
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("../../assets/icons/close.svg");
+                    icon-size: 16px;
+                    danger: true;
+                    clicked => { root.remove-app(idx); }
+                }
+            }
+        }
+    }
+}
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> key1;
+    in property <string> key2: "";
+    height: 34px;
+    spacing: 5px;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        font-family: Theme.ui-font;
+        font-size: 13.5px;
+        color: Theme.primary;
+        vertical-alignment: center;
+    }
+
+    HorizontalLayout {
+        spacing: 5px;
+        KeyCap { y: (parent.height - self.height) / 2; label: root.key1; }
+        if key2 != "": KeyCap { y: (parent.height - self.height) / 2; label: root.key2; }
+    }
+}
+
+export component ShortcutsView inherits VerticalLayout {
+    in property <string> hotkey: "Win+V";
+    callback back();
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.shortcuts;
+        back => { root.back(); }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 10px;
+            padding-bottom: 16px;
+            spacing: 2px;
+            alignment: start;
+
+            ShortcutRow { label: I18n.uk ? "Відкрити буфер / емодзі" : "Open clipboard / emoji"; key1: hotkey; key2: "Alt+."; }
+            ShortcutRow { label: I18n.uk ? "Змінити розділ" : "Switch section"; key1: "Tab"; key2: "Shift+Tab"; }
+            ShortcutRow { label: I18n.uk ? "Вибрати запис" : "Select item"; key1: "↑"; key2: "↓"; }
+            ShortcutRow { label: I18n.uk ? "Вставити" : "Paste"; key1: "Enter"; }
+            ShortcutRow { label: I18n.uk ? "Вставити як текст" : "Paste as plain text"; key1: "Shift+Enter"; }
+            ShortcutRow { label: I18n.uk ? "Швидка вставка" : "Quick paste"; key1: "1–9"; key2: "Alt+1–9"; }
+            ShortcutRow { label: I18n.uk ? "Швидкий перегляд" : "Quick preview"; key1: "Space"; }
+            ShortcutRow { label: I18n.uk ? "Закріпити / відкріпити" : "Pin / unpin"; key1: "Ctrl+P"; }
+            ShortcutRow { label: I18n.uk ? "Видалити запис" : "Delete item"; key1: "Del"; }
+            ShortcutRow { label: I18n.uk ? "Копіювати" : "Copy"; key1: "Ctrl+C"; }
+            ShortcutRow { label: I18n.uk ? "Фільтр за типом" : "Filter by type"; key1: "F4"; }
+            ShortcutRow { label: I18n.uk ? "Меню / дії із записом" : "Menu / item actions"; key1: "F10"; key2: "Shift+F10"; }
+            ShortcutRow { label: I18n.uk ? "Налаштування" : "Settings"; key1: "Ctrl+,"; }
+            ShortcutRow { label: I18n.uk ? "Очистити запит або вийти" : "Clear search or exit"; key1: "Esc"; }
+        }
+    }
+}

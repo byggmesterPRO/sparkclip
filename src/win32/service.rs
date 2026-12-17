@@ -1,0 +1,619 @@
+use crate::win32::system::to_wide;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::{mpsc, OnceLock};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+    INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_NONAME, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowsHookExW,
+    TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, HHOOK, IDI_APPLICATION,
+    KBDLLHOOKSTRUCT, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    WH_KEYBOARD_LL, WM_APP, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW,
+};
+
+const CLASS_NAME: PCWSTR = w!("SparkClipMsgWindow");
+const WM_TRAY_ICON: u32 = WM_APP + 1;
+const WM_APP_WAKE: u32 = WM_APP + 2;
+const WM_APP_HOTKEY_MAIN: u32 = WM_APP + 3;
+const WM_APP_HOTKEY_EMOJI: u32 = WM_APP + 4;
+const WM_APP_RELOAD_KEYS: u32 = WM_APP + 5;
+const WM_APP_UPDATE_TRAY: u32 = WM_APP + 6;
+const WM_APP_SHUTDOWN: u32 = WM_APP + 7;
+
+const HOTKEY_ID_MAIN: i32 = 1;
+const HOTKEY_ID_EMOJI: i32 = 2;
+
+const MENU_OPEN: usize = 1001;
+const MENU_PAUSE: usize = 1002;
+const MENU_CLEAR: usize = 1003;
+const MENU_SETTINGS: usize = 1004;
+const MENU_QUIT: usize = 1005;
+
+#[derive(Debug, Clone)]
+pub enum ServiceEvent {
+    ClipboardChanged,
+    OpenClipboard,
+    OpenEmoji,
+    TogglePause,
+    ClearUnpinned,
+    OpenSettings,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub vk: u32,
+}
+
+impl ParsedHotkey {
+    pub fn parse(spec: &str) -> Option<Self> {
+        let mut ctrl = false;
+        let mut alt = false;
+        let mut shift = false;
+        let mut win = false;
+        let mut vk: Option<u32> = None;
+
+        for raw in spec.split('+') {
+            let token = raw.trim();
+            match token.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "alt" => alt = true,
+                "shift" => shift = true,
+                "win" | "meta" | "super" => win = true,
+                "period" | "." => vk = Some(0xBE), // VK_OEM_PERIOD
+                "comma" | "," => vk = Some(0xBC),  // VK_OEM_COMMA
+                "space" => vk = Some(0x20),
+                other => {
+                    if other.len() == 1 {
+                        let ch = other.chars().next().unwrap().to_ascii_uppercase();
+                        if ch.is_ascii_alphanumeric() {
+                            vk = Some(ch as u32);
+                        }
+                    } else if let Some(num) = other.strip_prefix('f') {
+                        if let Ok(n) = num.parse::<u32>() {
+                            if (1..=12).contains(&n) {
+                                vk = Some(0x6F + n); // VK_F1 = 0x70
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let vk = vk?;
+        if !(ctrl || alt || win) {
+            return None;
+        }
+        Some(Self {
+            ctrl,
+            alt,
+            shift,
+            win,
+            vk,
+        })
+    }
+
+    fn to_register_mods(self) -> HOT_KEY_MODIFIERS {
+        let mut m = MOD_NOREPEAT;
+        if self.ctrl {
+            m |= MOD_CONTROL;
+        }
+        if self.alt {
+            m |= MOD_ALT;
+        }
+        if self.shift {
+            m |= MOD_SHIFT;
+        }
+        if self.win {
+            m |= MOD_WIN;
+        }
+        m
+    }
+
+    fn pack_u32(self) -> u32 {
+        let mut bits = self.vk & 0xFFFF;
+        if self.ctrl {
+            bits |= 1 << 16;
+        }
+        if self.alt {
+            bits |= 1 << 17;
+        }
+        if self.shift {
+            bits |= 1 << 18;
+        }
+        if self.win {
+            bits |= 1 << 19;
+        }
+        bits
+    }
+
+    fn unpack_u32(bits: u32) -> Option<Self> {
+        let vk = bits & 0xFFFF;
+        if vk == 0 {
+            return None;
+        }
+        Some(Self {
+            ctrl: (bits & (1 << 16)) != 0,
+            alt: (bits & (1 << 17)) != 0,
+            shift: (bits & (1 << 18)) != 0,
+            win: (bits & (1 << 19)) != 0,
+            vk,
+        })
+    }
+}
+
+static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
+static HOOK_MAIN_KEY: AtomicU32 = AtomicU32::new(0);
+static HOOK_EMOJI_KEY: AtomicU32 = AtomicU32::new(0);
+static TRAY_UK: AtomicBool = AtomicBool::new(true);
+static TRAY_PAUSED: AtomicBool = AtomicBool::new(false);
+static EVENT_TX: OnceLock<mpsc::Sender<ServiceEvent>> = OnceLock::new();
+static CURRENT_KEYS: std::sync::Mutex<(String, String)> =
+    std::sync::Mutex::new((String::new(), String::new()));
+
+pub struct SingleInstanceGuard {
+    _handle: isize,
+}
+
+/// Ensures only one SparkClip instance runs. If another is already running, wakes it and returns None.
+pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(None, true, w!("Local\\SparkClip_SingleInstance_V1")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(existing) = FindWindowW(CLASS_NAME, PCWSTR::null()) {
+                if !existing.0.is_null() {
+                    let _ = PostMessageW(Some(existing), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+                }
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard {
+            _handle: handle.0 as isize,
+        })
+    }
+}
+
+pub struct ServiceHandle {
+    hwnd: isize,
+}
+
+impl ServiceHandle {
+    pub fn reload_hotkeys(&self, main_key: &str, emoji_key: &str) {
+        if let Ok(mut g) = CURRENT_KEYS.lock() {
+            *g = (main_key.to_string(), emoji_key.to_string());
+        }
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_RELOAD_KEYS, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn update_tray(&self, is_uk: bool, paused: bool) {
+        TRAY_UK.store(is_uk, Ordering::SeqCst);
+        TRAY_PAUSED.store(paused, Ordering::SeqCst);
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_UPDATE_TRAY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+pub fn start_background_service(
+    main_hotkey: String,
+    emoji_hotkey: String,
+    is_uk: bool,
+    on_event: impl Fn(ServiceEvent) + Send + 'static,
+) -> ServiceHandle {
+    TRAY_UK.store(is_uk, Ordering::SeqCst);
+    if let Ok(mut g) = CURRENT_KEYS.lock() {
+        *g = (main_hotkey, emoji_hotkey);
+    }
+
+    let (tx, rx) = mpsc::channel::<ServiceEvent>();
+    let _ = EVENT_TX.set(tx);
+
+    // Event dispatcher thread so Win32 message loop never stalls on DB/UI callbacks
+    std::thread::Builder::new()
+        .name("sparkclip-events".into())
+        .spawn(move || {
+            while let Ok(ev) = rx.recv() {
+                on_event(ev);
+            }
+        })
+        .expect("spawn event thread");
+
+    let (ready_tx, ready_rx) = mpsc::channel::<isize>();
+
+    std::thread::Builder::new()
+        .name("sparkclip-win32".into())
+        .spawn(move || unsafe {
+            run_win32_loop(ready_tx);
+        })
+        .expect("spawn win32 thread");
+
+    let hwnd = ready_rx.recv().unwrap_or(0);
+    ServiceHandle { hwnd }
+}
+
+unsafe fn run_win32_loop(ready_tx: mpsc::Sender<isize>) {
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    RegisterClassW(&wc);
+
+    let hwnd = CreateWindowExW(
+        Default::default(),
+        CLASS_NAME,
+        w!("SparkClip"),
+        Default::default(),
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        Some(hinst.into()),
+        None,
+    )
+    .unwrap_or_default();
+
+    MSG_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    let _ = ready_tx.send(hwnd.0 as isize);
+
+    if hwnd.0.is_null() {
+        return;
+    }
+
+    let _ = AddClipboardFormatListener(hwnd);
+    add_tray_icon(hwnd);
+
+    let mut ll_hook: Option<HHOOK> = None;
+    apply_hotkeys(hwnd, &mut ll_hook);
+
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        if msg.message == WM_APP_RELOAD_KEYS {
+            apply_hotkeys(hwnd, &mut ll_hook);
+            continue;
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if let Some(h) = ll_hook.take() {
+        let _ = UnhookWindowsHookEx(h);
+    }
+    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_MAIN);
+    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_EMOJI);
+    let _ = RemoveClipboardFormatListener(hwnd);
+    remove_tray_icon(hwnd);
+}
+
+unsafe fn apply_hotkeys(hwnd: HWND, ll_hook: &mut Option<HHOOK>) {
+    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_MAIN);
+    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_EMOJI);
+    HOOK_MAIN_KEY.store(0, Ordering::SeqCst);
+    HOOK_EMOJI_KEY.store(0, Ordering::SeqCst);
+
+    let (main_s, emoji_s) = CURRENT_KEYS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let mut needs_hook = false;
+
+    if let Some(hk) = ParsedHotkey::parse(&main_s) {
+        if hk.win {
+            HOOK_MAIN_KEY.store(hk.pack_u32(), Ordering::SeqCst);
+            needs_hook = true;
+        } else {
+            let _ = RegisterHotKey(Some(hwnd), HOTKEY_ID_MAIN, hk.to_register_mods(), hk.vk);
+        }
+    }
+
+    if let Some(hk) = ParsedHotkey::parse(&emoji_s) {
+        if hk.win {
+            HOOK_EMOJI_KEY.store(hk.pack_u32(), Ordering::SeqCst);
+            needs_hook = true;
+        } else {
+            let _ = RegisterHotKey(Some(hwnd), HOTKEY_ID_EMOJI, hk.to_register_mods(), hk.vk);
+        }
+    }
+
+    if needs_hook && ll_hook.is_none() {
+        if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) {
+            *ll_hook = Some(h);
+        }
+    } else if !needs_hook {
+        if let Some(h) = ll_hook.take() {
+            let _ = UnhookWindowsHookEx(h);
+        }
+    }
+}
+
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let vk = kb.vkCode;
+
+        let main_bits = HOOK_MAIN_KEY.load(Ordering::Relaxed);
+        if let Some(hk) = ParsedHotkey::unpack_u32(main_bits) {
+            if vk == hk.vk && modifiers_match(hk) {
+                suppress_win_start_menu();
+                let hwnd = HWND(MSG_HWND.load(Ordering::Relaxed) as *mut c_void);
+                let _ = PostMessageW(Some(hwnd), WM_APP_HOTKEY_MAIN, WPARAM(0), LPARAM(0));
+                return LRESULT(1);
+            }
+        }
+
+        let emoji_bits = HOOK_EMOJI_KEY.load(Ordering::Relaxed);
+        if let Some(hk) = ParsedHotkey::unpack_u32(emoji_bits) {
+            if vk == hk.vk && modifiers_match(hk) {
+                suppress_win_start_menu();
+                let hwnd = HWND(MSG_HWND.load(Ordering::Relaxed) as *mut c_void);
+                let _ = PostMessageW(Some(hwnd), WM_APP_HOTKEY_EMOJI, WPARAM(0), LPARAM(0));
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+unsafe fn key_down(vk: VIRTUAL_KEY) -> bool {
+    (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
+}
+
+unsafe fn modifiers_match(hk: ParsedHotkey) -> bool {
+    let win = key_down(VK_LWIN) || key_down(VK_RWIN);
+    let ctrl = key_down(VK_CONTROL) || key_down(VK_LCONTROL) || key_down(VK_RCONTROL);
+    let alt = key_down(VK_MENU) || key_down(VK_LMENU) || key_down(VK_RMENU);
+    let shift = key_down(VK_SHIFT) || key_down(VK_LSHIFT) || key_down(VK_RSHIFT);
+    win == hk.win && ctrl == hk.ctrl && alt == hk.alt && shift == hk.shift
+}
+
+unsafe fn suppress_win_start_menu() {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_NONAME,
+                    ..Default::default()
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_NONAME,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    ..Default::default()
+                },
+            },
+        },
+    ];
+    let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+}
+
+unsafe fn make_tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let icon = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16))
+        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+        .unwrap_or_default();
+
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY_ICON,
+        hIcon: icon,
+        ..Default::default()
+    };
+
+    let paused = TRAY_PAUSED.load(Ordering::Relaxed);
+    let uk = TRAY_UK.load(Ordering::Relaxed);
+    let tip = match (uk, paused) {
+        (true, true) => "SparkClip — запис на паузі",
+        (true, false) => "SparkClip — менеджер буфера обміну",
+        (false, true) => "SparkClip — recording paused",
+        (false, false) => "SparkClip — clipboard manager",
+    };
+    let wide = to_wide(tip);
+    let len = wide.len().min(nid.szTip.len());
+    nid.szTip[..len].copy_from_slice(&wide[..len]);
+    nid
+}
+
+unsafe fn add_tray_icon(hwnd: HWND) {
+    let nid = make_tray_data(hwnd);
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+unsafe fn modify_tray_icon(hwnd: HWND) {
+    let nid = make_tray_data(hwnd);
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+unsafe fn remove_tray_icon(hwnd: HWND) {
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let uk = TRAY_UK.load(Ordering::Relaxed);
+    let paused = TRAY_PAUSED.load(Ordering::Relaxed);
+
+    let open_lbl = to_wide(if uk { "Відкрити SparkClip" } else { "Open SparkClip" });
+    let pause_lbl = to_wide(match (uk, paused) {
+        (true, true) => "Відновити запис",
+        (true, false) => "Призупинити запис",
+        (false, true) => "Resume recording",
+        (false, false) => "Pause recording",
+    });
+    let clear_lbl = to_wide(if uk {
+        "Очистити незакріплене"
+    } else {
+        "Clear unpinned"
+    });
+    let settings_lbl = to_wide(if uk { "Налаштування" } else { "Settings" });
+    let quit_lbl = to_wide(if uk { "Вийти" } else { "Quit" });
+
+    let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, PCWSTR(open_lbl.as_ptr()));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_PAUSE, PCWSTR(pause_lbl.as_ptr()));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_CLEAR, PCWSTR(clear_lbl.as_ptr()));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, PCWSTR(settings_lbl.as_ptr()));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(quit_lbl.as_ptr()));
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = TrackPopupMenu(
+        menu,
+        TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+        pt.x,
+        pt.y,
+        Some(0),
+        hwnd,
+        None,
+    );
+    let _ = DestroyMenu(menu);
+}
+
+fn emit(ev: ServiceEvent) {
+    if let Some(tx) = EVENT_TX.get() {
+        let _ = tx.send(ev);
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLIPBOARDUPDATE => {
+            emit(ServiceEvent::ClipboardChanged);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            match wparam.0 as i32 {
+                HOTKEY_ID_MAIN => emit(ServiceEvent::OpenClipboard),
+                HOTKEY_ID_EMOJI => emit(ServiceEvent::OpenEmoji),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_HOTKEY_MAIN | WM_APP_WAKE => {
+            emit(ServiceEvent::OpenClipboard);
+            LRESULT(0)
+        }
+        WM_APP_HOTKEY_EMOJI => {
+            emit(ServiceEvent::OpenEmoji);
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_TRAY => {
+            modify_tray_icon(hwnd);
+            LRESULT(0)
+        }
+        WM_APP_SHUTDOWN => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_TRAY_ICON => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            if ev == WM_LBUTTONUP {
+                emit(ServiceEvent::OpenClipboard);
+            } else if ev == WM_RBUTTONUP {
+                show_tray_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xFFFF {
+                MENU_OPEN => emit(ServiceEvent::OpenClipboard),
+                MENU_PAUSE => emit(ServiceEvent::TogglePause),
+                MENU_CLEAR => emit(ServiceEvent::ClearUnpinned),
+                MENU_SETTINGS => emit(ServiceEvent::OpenSettings),
+                MENU_QUIT => emit(ServiceEvent::Quit),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hotkeys_cleanly() {
+        let win_v = ParsedHotkey::parse("Win+V").unwrap();
+        assert!(win_v.win && !win_v.alt && win_v.vk == 'V' as u32);
+
+        let alt_dot = ParsedHotkey::parse("Alt+Period").unwrap();
+        assert!(alt_dot.alt && alt_dot.vk == 0xBE);
+
+        let cs_v = ParsedHotkey::parse("Ctrl+Shift+V").unwrap();
+        assert!(cs_v.ctrl && cs_v.shift && cs_v.vk == 'V' as u32);
+
+        assert!(ParsedHotkey::parse("V").is_none());
+    }
+}

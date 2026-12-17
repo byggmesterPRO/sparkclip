@@ -1,0 +1,446 @@
+use crate::storage::classifier::{classify_text, ClipKind};
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub struct ClipRecord {
+    pub id: i64,
+    pub content_hash: String,
+    pub kind: ClipKind,
+    pub text_content: String,
+    pub source_app: String,
+    pub language: Option<String>,
+    pub image_path: Option<String>,
+    pub thumb_path: Option<String>,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub byte_size: u64,
+    pub file_dir: Option<String>,
+    pub files: Vec<String>,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ClipRecord {
+    pub fn plain_text(&self) -> String {
+        if self.kind == ClipKind::File {
+            let dir = self.file_dir.as_deref().unwrap_or("");
+            if !self.files.is_empty() && !dir.is_empty() {
+                return self
+                    .files
+                    .iter()
+                    .map(|f| format!("{dir}\\{f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+        self.text_content.clone()
+    }
+}
+
+pub struct Database {
+    conn: Connection,
+    db_path: PathBuf,
+    images_dir: PathBuf,
+}
+
+impl Database {
+    pub fn open(db_path: &Path, images_dir: &Path) -> rusqlite::Result<Self> {
+        if let Some(parent) = db_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::create_dir_all(images_dir);
+
+        let conn = Connection::open(db_path)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_hash TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                text_content TEXT NOT NULL DEFAULT '',
+                source_app TEXT NOT NULL DEFAULT '',
+                language TEXT,
+                image_path TEXT,
+                thumb_path TEXT,
+                image_width INTEGER NOT NULL DEFAULT 0,
+                image_height INTEGER NOT NULL DEFAULT 0,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                file_dir TEXT,
+                files_list TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_clips_updated ON clips(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_clips_pinned ON clips(pinned, updated_at DESC);
+            ",
+        )?;
+
+        Ok(Self {
+            conn,
+            db_path: db_path.to_path_buf(),
+            images_dir: images_dir.to_path_buf(),
+        })
+    }
+
+    pub fn now_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    pub fn hash_bytes(prefix: &str, data: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(prefix.as_bytes());
+        hasher.update(b":");
+        hasher.update(data);
+        format!("{:x}", hasher.finalize())
+    }
+
+    pub fn insert_text(&self, text: &str, source_app: &str) -> rusqlite::Result<i64> {
+        let cls = classify_text(text);
+        let hash = Self::hash_bytes(cls.kind.as_str(), text.as_bytes());
+        let now = Self::now_secs();
+        let byte_size = text.len() as i64;
+
+        self.conn.execute(
+            "INSERT INTO clips (content_hash, kind, text_content, source_app, language, byte_size, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(content_hash) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                source_app = CASE WHEN excluded.source_app != '' THEN excluded.source_app ELSE clips.source_app END",
+            params![hash, cls.kind.as_str(), text, source_app, cls.language, byte_size, now],
+        )?;
+
+        self.conn.query_row(
+            "SELECT id FROM clips WHERE content_hash = ?1",
+            params![hash],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn insert_files(&self, paths: &[String], source_app: &str) -> rusqlite::Result<i64> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let joined = paths.join("\n");
+        let hash = Self::hash_bytes("file", joined.as_bytes());
+        let now = Self::now_secs();
+
+        let first_path = Path::new(&paths[0]);
+        let dir = first_path
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let names: Vec<String> = paths
+            .iter()
+            .map(|p| {
+                Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.clone())
+            })
+            .collect();
+        let files_list = names.join("\n");
+
+        self.conn.execute(
+            "INSERT INTO clips (content_hash, kind, text_content, source_app, byte_size, file_dir, files_list, created_at, updated_at)
+             VALUES (?1, 'file', ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(content_hash) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                source_app = CASE WHEN excluded.source_app != '' THEN excluded.source_app ELSE clips.source_app END",
+            params![hash, joined, source_app, joined.len() as i64, dir, files_list, now],
+        )?;
+
+        self.conn.query_row(
+            "SELECT id FROM clips WHERE content_hash = ?1",
+            params![hash],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn insert_image(
+        &self,
+        content_hash: &str,
+        full_path: &Path,
+        thumb_path: &Path,
+        width: u32,
+        height: u32,
+        byte_size: u64,
+        source_app: &str,
+    ) -> rusqlite::Result<i64> {
+        let now = Self::now_secs();
+        let full_s = full_path.to_string_lossy().to_string();
+        let thumb_s = thumb_path.to_string_lossy().to_string();
+
+        self.conn.execute(
+            "INSERT INTO clips (content_hash, kind, text_content, source_app, image_path, thumb_path, image_width, image_height, byte_size, created_at, updated_at)
+             VALUES (?1, 'image', '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(content_hash) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                source_app = CASE WHEN excluded.source_app != '' THEN excluded.source_app ELSE clips.source_app END",
+            params![
+                content_hash,
+                source_app,
+                full_s,
+                thumb_s,
+                width as i64,
+                height as i64,
+                byte_size as i64,
+                now
+            ],
+        )?;
+
+        self.conn.query_row(
+            "SELECT id FROM clips WHERE content_hash = ?1",
+            params![content_hash],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn list_all(&self) -> rusqlite::Result<Vec<ClipRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, content_hash, kind, text_content, source_app, language,
+                    image_path, thumb_path, image_width, image_height, byte_size,
+                    file_dir, files_list, pinned, created_at, updated_at
+             FROM clips
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], Self::map_row)?;
+        rows.collect()
+    }
+
+    pub fn get_by_id(&self, id: i64) -> rusqlite::Result<Option<ClipRecord>> {
+        self.conn
+            .query_row(
+                "SELECT id, content_hash, kind, text_content, source_app, language,
+                        image_path, thumb_path, image_width, image_height, byte_size,
+                        file_dir, files_list, pinned, created_at, updated_at
+                 FROM clips WHERE id = ?1",
+                params![id],
+                Self::map_row,
+            )
+            .optional()
+    }
+
+    /// Toggles pin WITHOUT changing updated_at so history order and shortcuts 1-9 stay stable.
+    pub fn toggle_pin(&self, id: i64) -> rusqlite::Result<bool> {
+        let cur: bool = self.conn.query_row(
+            "SELECT pinned != 0 FROM clips WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let next = !cur;
+        self.conn.execute(
+            "UPDATE clips SET pinned = ?1 WHERE id = ?2",
+            params![if next { 1 } else { 0 }, id],
+        )?;
+        Ok(next)
+    }
+
+    pub fn delete_by_id(&self, id: i64) -> rusqlite::Result<Option<ClipRecord>> {
+        let existing = self.get_by_id(id)?;
+        if existing.is_some() {
+            self.conn.execute("DELETE FROM clips WHERE id = ?1", params![id])?;
+        }
+        Ok(existing)
+    }
+
+    pub fn restore_record(&self, rec: &ClipRecord) -> rusqlite::Result<()> {
+        let files_list = if rec.files.is_empty() {
+            None
+        } else {
+            Some(rec.files.join("\n"))
+        };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO clips
+             (id, content_hash, kind, text_content, source_app, language,
+              image_path, thumb_path, image_width, image_height, byte_size,
+              file_dir, files_list, pinned, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                rec.id,
+                rec.content_hash,
+                rec.kind.as_str(),
+                rec.text_content,
+                rec.source_app,
+                rec.language,
+                rec.image_path,
+                rec.thumb_path,
+                rec.image_width as i64,
+                rec.image_height as i64,
+                rec.byte_size as i64,
+                rec.file_dir,
+                files_list,
+                if rec.pinned { 1 } else { 0 },
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_unpinned(&self) -> rusqlite::Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT image_path, thumb_path FROM clips WHERE pinned = 0 AND image_path IS NOT NULL",
+        )?;
+        let paths: Vec<(Option<String>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+
+        let removed = self.conn.execute("DELETE FROM clips WHERE pinned = 0", [])?;
+        for (full, thumb) in paths {
+            if let Some(p) = full {
+                let _ = fs::remove_file(p);
+            }
+            if let Some(p) = thumb {
+                let _ = fs::remove_file(p);
+            }
+        }
+        Ok(removed)
+    }
+
+    pub fn prune(&self, limit: usize, retention_days: u32) -> rusqlite::Result<usize> {
+        let mut removed = 0usize;
+
+        if retention_days > 0 {
+            let cutoff = Self::now_secs() - (retention_days as i64 * 86_400);
+            let mut stmt = self.conn.prepare(
+                "SELECT id, image_path, thumb_path FROM clips WHERE pinned = 0 AND updated_at < ?1",
+            )?;
+            let expired: Vec<(i64, Option<String>, Option<String>)> = stmt
+                .query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .filter_map(Result::ok)
+                .collect();
+
+            for (id, full, thumb) in expired {
+                self.conn.execute("DELETE FROM clips WHERE id = ?1", params![id])?;
+                if let Some(p) = full {
+                    let _ = fs::remove_file(p);
+                }
+                if let Some(p) = thumb {
+                    let _ = fs::remove_file(p);
+                }
+                removed += 1;
+            }
+        }
+
+        if limit > 0 {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, image_path, thumb_path FROM clips
+                 WHERE pinned = 0
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT -1 OFFSET ?1",
+            )?;
+            let excess: Vec<(i64, Option<String>, Option<String>)> = stmt
+                .query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .filter_map(Result::ok)
+                .collect();
+
+            for (id, full, thumb) in excess {
+                self.conn.execute("DELETE FROM clips WHERE id = ?1", params![id])?;
+                if let Some(p) = full {
+                    let _ = fs::remove_file(p);
+                }
+                if let Some(p) = thumb {
+                    let _ = fs::remove_file(p);
+                }
+                removed += 1;
+            }
+        }
+
+        Ok(removed)
+    }
+
+    pub fn storage_bytes(&self) -> u64 {
+        let mut total = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        if let Ok(entries) = fs::read_dir(&self.images_dir) {
+            for e in entries.flatten() {
+                if let Ok(m) = e.metadata() {
+                    total += m.len();
+                }
+            }
+        }
+        total
+    }
+
+    pub fn cleanup_image_files(rec: &ClipRecord) {
+        if let Some(ref p) = rec.image_path {
+            let _ = fs::remove_file(p);
+        }
+        if let Some(ref p) = rec.thumb_path {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipRecord> {
+        let kind_s: String = row.get(2)?;
+        let files_raw: Option<String> = row.get(12)?;
+        let files = files_raw
+            .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+            .unwrap_or_default();
+
+        Ok(ClipRecord {
+            id: row.get(0)?,
+            content_hash: row.get(1)?,
+            kind: ClipKind::from_db(&kind_s),
+            text_content: row.get(3)?,
+            source_app: row.get(4)?,
+            language: row.get(5)?,
+            image_path: row.get(6)?,
+            thumb_path: row.get(7)?,
+            image_width: row.get::<_, i64>(8)?.max(0) as u32,
+            image_height: row.get::<_, i64>(9)?.max(0) as u32,
+            byte_size: row.get::<_, i64>(10)?.max(0) as u64,
+            file_dir: row.get(11)?,
+            files,
+            pinned: row.get::<_, i64>(13)? != 0,
+            created_at: row.get(14)?,
+            updated_at: row.get(15)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedup_pin_undo_and_clear_unpinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.db"), &dir.path().join("images")).unwrap();
+
+        let id1 = db.insert_text("https://github.com/slint-ui/slint", "Edge").unwrap();
+        let id2 = db.insert_text("#A78BFA", "Figma").unwrap();
+        let id1_dup = db.insert_text("https://github.com/slint-ui/slint", "Chrome").unwrap();
+        assert_eq!(id1, id1_dup);
+
+        assert!(db.toggle_pin(id1).unwrap());
+        let all = db.list_all().unwrap();
+        assert_eq!(all.len(), 2);
+
+        let deleted = db.delete_by_id(id2).unwrap().unwrap();
+        assert_eq!(db.list_all().unwrap().len(), 1);
+
+        db.restore_record(&deleted).unwrap();
+        assert_eq!(db.list_all().unwrap().len(), 2);
+
+        let removed = db.clear_unpinned().unwrap();
+        assert_eq!(removed, 1);
+        let remaining = db.list_all().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, id1);
+        assert!(remaining[0].pinned);
+    }
+}

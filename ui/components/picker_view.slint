@@ -1,0 +1,191 @@
+import { Theme } from "../theme.slint";
+import { CategoryTabData, GlyphRowData } from "../models.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component CategoryIcon inherits Image {
+    in property <string> name;
+    width: 18px;
+    height: 18px;
+    source: name == "clock" ? @image-url("../../assets/icons/clock.svg")
+        : name == "smile" ? @image-url("../../assets/icons/smile.svg")
+        : name == "hand" ? @image-url("../../assets/icons/hand.svg")
+        : name == "leaf" ? @image-url("../../assets/icons/leaf.svg")
+        : name == "apple" ? @image-url("../../assets/icons/apple.svg")
+        : name == "car" ? @image-url("../../assets/icons/car.svg")
+        : name == "ball" ? @image-url("../../assets/icons/ball.svg")
+        : name == "bulb" ? @image-url("../../assets/icons/bulb.svg")
+        : name == "heart" ? @image-url("../../assets/icons/heart.svg")
+        : name == "flag" ? @image-url("../../assets/icons/flag.svg")
+        : name == "arrows" ? @image-url("../../assets/icons/arrows.svg")
+        : name == "type" ? @image-url("../../assets/icons/type.svg")
+        : name == "dollar" ? @image-url("../../assets/icons/dollar.svg")
+        : name == "math" ? @image-url("../../assets/icons/math.svg")
+        : name == "star" ? @image-url("../../assets/icons/star.svg")
+        : @image-url("../../assets/icons/kaomoji.svg");
+}
+
+component FlagIcon inherits Image {
+    in property <string> iso;
+    source: iso == "ua" ? @image-url("../../assets/flags/ua.svg")
+        : iso == "eu" ? @image-url("../../assets/flags/eu.svg")
+        : iso == "pl" ? @image-url("../../assets/flags/pl.svg")
+        : iso == "gb" ? @image-url("../../assets/flags/gb.svg")
+        : iso == "us" ? @image-url("../../assets/flags/us.svg")
+        : iso == "ca" ? @image-url("../../assets/flags/ca.svg")
+        : iso == "jp" ? @image-url("../../assets/flags/jp.svg")
+        : iso == "de" ? @image-url("../../assets/flags/de.svg")
+        : iso == "fr" ? @image-url("../../assets/flags/fr.svg")
+        : iso == "it" ? @image-url("../../assets/flags/it.svg")
+        : iso == "es" ? @image-url("../../assets/flags/es.svg")
+        : iso == "pt" ? @image-url("../../assets/flags/pt.svg")
+        : iso == "au" ? @image-url("../../assets/flags/au.svg")
+        : iso == "cz" ? @image-url("../../assets/flags/cz.svg")
+        : iso == "lt" ? @image-url("../../assets/flags/lt.svg")
+        : @image-url("../../assets/flags/fi.svg");
+}
+
+export component PickerView inherits VerticalLayout {
+    in property <[CategoryTabData]> categories;
+    in property <int> active-category: 0;
+    in property <bool> show-categories: true;
+    in property <[GlyphRowData]> rows;
+    in property <int> selected-glyph-index: 0;
+    in property <bool> is-symbols: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback category-clicked(int);
+    callback glyph-hovered(int);
+    callback glyph-activated(string);
+
+    spacing: 0px;
+
+    if show-categories && categories.length > 0: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 8px;
+        padding-bottom: 4px;
+        spacing: 2px;
+
+        for cat in categories: Rectangle {
+            horizontal-stretch: 1;
+            height: 32px;
+            border-radius: Theme.radius-control;
+            background: cat.group-index == active-category ? Theme.selected
+                : cat-ta.pressed ? Theme.pressed
+                : cat-ta.has-hover ? Theme.hover
+                : transparent;
+            animate background { duration: Theme.hover-time; }
+
+            CategoryIcon {
+                name: cat.icon-name;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                colorize: cat.group-index == active-category ? Theme.accent
+                    : cat-ta.has-hover ? Theme.primary
+                    : Theme.icon;
+            }
+
+            cat-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.category-clicked(cat.group-index); }
+            }
+        }
+    }
+
+    sv := ScrollView {
+        vertical-stretch: 1;
+        content-y <=> root.scroll-y;
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            alignment: start;
+
+            for row in rows: VerticalLayout {
+                if row.is-header: Rectangle {
+                    height: 32px;
+                    Text {
+                        x: 8px;
+                        y: 8px;
+                        text: row.header-title;
+                        font-family: Theme.ui-font;
+                        font-size: 13px;
+                        font-weight: Theme.semibold;
+                        color: Theme.secondary;
+                    }
+                }
+
+                if !row.is-header: HorizontalLayout {
+                    spacing: 2px;
+                    height: Theme.cell-height;
+
+                    for cell in row.cells: Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.cell-height;
+                        border-radius: Theme.radius-row;
+                        border-width: cell.index == selected-glyph-index ? Theme.hairline : 0px;
+                        border-color: Theme.selected-border;
+                        background: cell.index == selected-glyph-index ? Theme.selected
+                            : cell-ta.pressed ? Theme.pressed
+                            : cell-ta.has-hover ? Theme.hover
+                            : transparent;
+
+                        if cell.flag-iso != "": Rectangle {
+                            width: 28px;
+                            height: 21px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            border-width: Theme.hairline;
+                            border-color: Theme.border;
+                            clip: true;
+                            FlagIcon {
+                                iso: cell.flag-iso;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: cover;
+                            }
+                        }
+
+                        if cell.flag-iso == "": Text {
+                            text: cell.glyph;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-family: cell.is-kaomoji ? Theme.ui-font
+                                : is-symbols ? "Segoe UI Symbol"
+                                : Theme.emoji-font;
+                            font-size: cell.is-kaomoji ? 13.5px : is-symbols ? 22px : 24px;
+                            color: Theme.primary;
+                            overflow: elide;
+                        }
+
+                        cell-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            moved => {
+                                if cell.index != root.selected-glyph-index {
+                                    root.glyph-hovered(cell.index);
+                                }
+                            }
+                            clicked => {
+                                root.glyph-hovered(cell.index);
+                                root.glyph-activated(cell.glyph);
+                            }
+                        }
+                    }
+
+                    // Fill trailing slots on incomplete rows so grid columns stay aligned
+                    if !row.is-kaomoji && row.cells.length < 8: Rectangle {
+                        horizontal-stretch: 8 - row.cells.length;
+                    }
+                    if row.is-kaomoji && row.cells.length < 3: Rectangle {
+                        horizontal-stretch: 3 - row.cells.length;
+                    }
+                }
+            }
+        }
+    }
+}

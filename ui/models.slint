@@ -1,0 +1,52 @@
+export struct ClipRowData {
+    id: int,
+    kind: string,
+    title: string,
+    url-path: string,
+    meta: string,
+    pinned: bool,
+    swatch-color: color,
+    thumbnail: image,
+    has-thumbnail: bool,
+    multi-file: bool,
+    shortcut: string,
+    row-height: length,
+}
+
+export struct GlyphCellData {
+    index: int,
+    glyph: string,
+    name: string,
+    code-label: string,
+    is-kaomoji: bool,
+    flag-iso: string,
+}
+
+export struct GlyphRowData {
+    is-header: bool,
+    header-title: string,
+    group-index: int,
+    is-kaomoji: bool,
+    cells: [GlyphCellData],
+}
+
+export struct CategoryTabData {
+    group-index: int,
+    icon-name: string,
+    title: string,
+}
+
+export struct PreviewData {
+    id: int,
+    kind: string,
+    title: string,
+    meta: string,
+    body: string,
+    pinned: bool,
+    swatch-color: color,
+    full-image: image,
+    image-width: int,
+    image-height: int,
+    file-dir: string,
+    files: [string],
+}

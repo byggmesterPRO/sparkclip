@@ -1,8 +1,1982 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
+mod search;
+mod storage;
+mod win32;
+
+use crate::config::{AccentMode, Config, Language, MaterialMode, ThemeMode, WindowPosition};
+use crate::search::catalog::{find_glyph, GlyphGroup, GlyphItem, EMOJI_GROUPS, SYMBOL_GROUPS};
+use crate::search::fuzzy::{match_score, normalize};
+use crate::storage::classifier::{parse_css_color, split_url, ClipKind};
+use crate::storage::db::{ClipRecord, Database};
+use crate::storage::images::{dib_to_rgba, load_png_as_dib, save_rgba_image};
+use crate::win32::clipboard::{read_clipboard, write_dib, write_files, write_text, ClipboardPayload};
+use crate::win32::paste::{capture_foreground_window, paste_into_window};
+use crate::win32::service::{acquire_single_instance, start_background_service, ServiceEvent, ServiceHandle};
+use crate::win32::system::{
+    open_in_explorer, open_shell_path, read_reduce_motion, read_system_accent,
+    read_system_dark_mode, set_autostart,
+};
+use crate::win32::window::{
+    apply_dwm_appearance, configure_popup_window, hide_popup, position_and_show_popup,
+};
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
 slint::include_modules!();
 
+#[derive(Clone, Default)]
+struct SectionState {
+    query: String,
+    filter: String,
+    selected_index: usize,
+    scroll_y: f32,
+}
+
+impl SectionState {
+    fn fresh() -> Self {
+        Self {
+            query: String::new(),
+            filter: "all".to_string(),
+            selected_index: 0,
+            scroll_y: 0.0,
+        }
+    }
+}
+
+struct PickerEntry {
+    glyph: &'static GlyphItem,
+    group_index: usize,
+    row_index: usize,
+    col_index: usize,
+    is_kaomoji_row: bool,
+}
+
+struct Controller {
+    config: Config,
+    db: Arc<Mutex<Database>>,
+    service: ServiceHandle,
+    hwnd: isize,
+    prev_hwnd: isize,
+    popup_visible: bool,
+    paused: bool,
+
+    section: String,
+    views: HashMap<String, SectionState>,
+    all_records: Vec<ClipRecord>,
+    shown_clips: Vec<ClipRecord>,
+    shown_glyphs: Vec<PickerEntry>,
+    picker_group_offsets: Vec<f32>,
+    preview_item: Option<ClipRecord>,
+
+    pending_undo: Option<ClipRecord>,
+    thumb_cache: HashMap<String, Image>,
+
+    notice_timer: Timer,
+    focus_timer: Timer,
+}
+
+impl Controller {
+    fn new(config: Config, db: Arc<Mutex<Database>>, service: ServiceHandle) -> Self {
+        let mut views = HashMap::new();
+        for s in ["history", "pinned", "emoji", "symbols"] {
+            views.insert(s.to_string(), SectionState::fresh());
+        }
+        let all_records = db
+            .lock()
+            .ok()
+            .and_then(|d| d.list_all().ok())
+            .unwrap_or_default();
+
+        Self {
+            config,
+            db,
+            service,
+            hwnd: 0,
+            prev_hwnd: 0,
+            popup_visible: false,
+            paused: false,
+            section: "history".to_string(),
+            views,
+            all_records,
+            shown_clips: Vec::new(),
+            shown_glyphs: Vec::new(),
+            picker_group_offsets: Vec::new(),
+            preview_item: None,
+            pending_undo: None,
+            thumb_cache: HashMap::new(),
+            notice_timer: Timer::default(),
+            focus_timer: Timer::default(),
+        }
+    }
+
+    fn is_uk(&self) -> bool {
+        self.config.lang == Language::Uk
+    }
+
+    fn t<'a>(&self, uk: &'a str, en: &'a str) -> &'a str {
+        if self.is_uk() { uk } else { en }
+    }
+
+    fn is_picker(&self) -> bool {
+        self.section == "emoji" || self.section == "symbols"
+    }
+
+    fn view(&self) -> &SectionState {
+        self.views
+            .get(&self.section)
+            .expect("valid section state")
+    }
+
+    fn view_mut(&mut self) -> &mut SectionState {
+        self.views
+            .entry(self.section.clone())
+            .or_insert_with(SectionState::fresh)
+    }
+
+    fn resolved_dark(&self) -> bool {
+        match self.config.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => read_system_dark_mode(),
+        }
+    }
+
+    fn apply_theme(&self, app: &AppWindow) {
+        let dark = self.resolved_dark();
+        let theme = app.global::<Theme>();
+        theme.set_dark(dark);
+        theme.set_reduce_motion(read_reduce_motion());
+
+        let accent = match self.config.accent {
+            AccentMode::Blue => theme.get_accent_blue(),
+            AccentMode::Iris => theme.get_accent_iris(),
+            AccentMode::Mint => theme.get_accent_mint(),
+            AccentMode::Rose => theme.get_accent_rose(),
+            AccentMode::Auto => {
+                if let Some((r, g, b)) = read_system_accent(dark) {
+                    Color::from_rgb_u8(r, g, b)
+                } else {
+                    theme.get_accent_blue()
+                }
+            }
+        };
+        theme.set_accent(accent);
+        theme.set_on_accent(if dark {
+            Color::from_rgb_u8(0x0f, 0x20, 0x33)
+        } else {
+            Color::from_rgb_u8(0xff, 0xff, 0xff)
+        });
+
+        app.global::<I18n>().set_uk(self.is_uk());
+        app.set_material(self.config.material.as_str().into());
+
+        if self.hwnd != 0 {
+            apply_dwm_appearance(self.hwnd, dark, self.config.material);
+        }
+    }
+
+    fn sync_settings_props(&self, app: &AppWindow) {
+        app.set_pref_hotkey(self.config.hotkey.clone().into());
+        app.set_pref_position(self.config.position.as_str().into());
+        app.set_pref_lang(self.config.lang.as_str().into());
+        app.set_pref_startup(self.config.startup);
+        app.set_pref_theme(self.config.theme.as_str().into());
+        app.set_pref_material(self.config.material.as_str().into());
+        app.set_pref_accent(self.config.accent.as_str().into());
+        app.set_pref_limit(self.config.history_limit as i32);
+        app.set_pref_days(self.config.retention_days as i32);
+        app.set_pref_passwords(self.config.ignore_passwords);
+
+        let excl: Vec<SharedString> = self
+            .config
+            .excluded_apps
+            .iter()
+            .map(|s| SharedString::from(s.as_str()))
+            .collect();
+        app.set_excluded_apps(ModelRc::new(VecModel::from(excl)));
+
+        let unpinned = self.all_records.iter().filter(|r| !r.pinned).count();
+        app.set_has_unpinned(unpinned > 0);
+        app.set_unpinned_count(unpinned as i32);
+
+        let bytes = self
+            .db
+            .lock()
+            .map(|d| d.storage_bytes())
+            .unwrap_or(0);
+        let size_str = format_size(bytes, self.config.lang);
+        let count_str = quantity(
+            self.all_records.len(),
+            "запис",
+            "записи",
+            "записів",
+            "item",
+            self.config.lang,
+        );
+        app.set_db_summary(format!("{size_str} · {count_str}").into());
+    }
+
+    fn reload_from_db(&mut self) {
+        if let Ok(db) = self.db.lock() {
+            if let Ok(rows) = db.list_all() {
+                self.all_records = rows;
+            }
+        }
+    }
+
+    fn load_thumb(&mut self, path: &str) -> Option<Image> {
+        if let Some(img) = self.thumb_cache.get(path) {
+            return Some(img.clone());
+        }
+        if self.thumb_cache.len() >= 48 {
+            self.thumb_cache.clear();
+        }
+        let img = Image::load_from_path(Path::new(path)).ok()?;
+        self.thumb_cache.insert(path.to_string(), img.clone());
+        Some(img)
+    }
+
+    fn render_current_section(&mut self, app: &AppWindow) {
+        app.set_section(self.section.clone().into());
+        app.set_paused(self.paused);
+
+        let query_raw = self.view().query.clone();
+        let filter = self.view().filter.clone();
+        app.set_search_query(query_raw.clone().into());
+        app.set_type_filter(filter.clone().into());
+
+        let q = normalize(query_raw.trim());
+        let lang = self.config.lang;
+
+        if self.is_picker() {
+            self.render_picker(app, &q, lang);
+        } else {
+            self.render_clips(app, &q, &filter, lang);
+        }
+
+        self.sync_settings_props(app);
+    }
+
+    fn render_clips(&mut self, app: &AppWindow, q: &str, filter: &str, lang: Language) {
+        let only_pinned = self.section == "pinned";
+        let mut matches: Vec<(usize, usize, ClipRecord)> = self
+            .all_records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| (!only_pinned || r.pinned) && (filter == "all" || r.kind.as_str() == filter))
+            .filter_map(|(order, r)| {
+                if q.is_empty() {
+                    return Some((0, order, r.clone()));
+                }
+                let hay = match r.kind {
+                    ClipKind::Image => format!(
+                        "скриншот скріншот screenshot знімок екрана {} {}x{}",
+                        r.source_app, r.image_width, r.image_height
+                    ),
+                    _ => format!(
+                        "{} {} {}",
+                        r.plain_text(),
+                        r.source_app,
+                        r.language.as_deref().unwrap_or("")
+                    ),
+                };
+                match_score(&hay, q).map(|score| (score, order, r.clone()))
+            })
+            .collect();
+
+        if !q.is_empty() {
+            matches.sort_by_key(|(score, order, _)| (*score, *order));
+        }
+
+        self.shown_clips = matches.into_iter().map(|(_, _, r)| r).collect();
+        let count = self.shown_clips.len();
+
+        let sel = if count == 0 {
+            0
+        } else {
+            self.view().selected_index.min(count - 1)
+        };
+        self.view_mut().selected_index = sel;
+
+        let now = Database::now_secs();
+        let mut rows = Vec::with_capacity(count);
+        for idx in 0..count {
+            let rec = self.shown_clips[idx].clone();
+            let (title, url_path) = format_clip_title(&rec, lang);
+            let meta = format_clip_meta(&rec, now, lang);
+            let swatch = if rec.kind == ClipKind::Color {
+                parse_css_color(rec.text_content.trim())
+                    .map(|(r, g, b, a)| Color::from_argb_u8(a, r, g, b))
+                    .unwrap_or_default()
+            } else {
+                Color::default()
+            };
+
+            let (thumbnail, has_thumbnail) = if rec.kind == ClipKind::Image {
+                if let Some(ref tp) = rec.thumb_path {
+                    match self.load_thumb(tp) {
+                        Some(img) => (img, true),
+                        None => (Image::default(), false),
+                    }
+                } else {
+                    (Image::default(), false)
+                }
+            } else {
+                (Image::default(), false)
+            };
+
+            let row_height = match rec.kind {
+                ClipKind::Text => 84.0,
+                ClipKind::Image => 80.0,
+                _ => 64.0,
+            };
+
+            rows.push(ClipRowData {
+                id: rec.id as i32,
+                kind: rec.kind.as_str().into(),
+                title: title.into(),
+                url_path: url_path.into(),
+                meta: meta.into(),
+                pinned: rec.pinned,
+                swatch_color: swatch,
+                thumbnail,
+                has_thumbnail,
+                multi_file: rec.files.len() > 1,
+                shortcut: if idx < 9 {
+                    (idx + 1).to_string().into()
+                } else {
+                    SharedString::default()
+                },
+                row_height,
+            });
+        }
+
+        app.set_clips(ModelRc::new(VecModel::from(rows)));
+        app.set_selected_index(sel as i32);
+    }
+
+    fn render_picker(&mut self, app: &AppWindow, q: &str, lang: Language) {
+        let is_emoji = self.section == "emoji";
+        let catalog: &'static [GlyphGroup] = if is_emoji { EMOJI_GROUPS } else { SYMBOL_GROUPS };
+        let recent_list = if is_emoji {
+            &self.config.recent_emoji
+        } else {
+            &self.config.recent_symbols
+        };
+
+        let mut built_groups: Vec<(&'static str, String, Vec<&'static GlyphItem>)> = Vec::new();
+
+        if q.is_empty() {
+            let recent_items: Vec<&'static GlyphItem> = recent_list
+                .iter()
+                .filter_map(|g| find_glyph(catalog, g))
+                .collect();
+            if !recent_items.is_empty() {
+                built_groups.push((
+                    "clock",
+                    match lang {
+                        Language::Uk => "Недавні".into(),
+                        Language::En => "Recent".into(),
+                    },
+                    recent_items,
+                ));
+            }
+            for grp in catalog {
+                built_groups.push((
+                    grp.icon,
+                    grp.title(lang).to_string(),
+                    grp.items.iter().collect(),
+                ));
+            }
+        } else {
+            for grp in catalog {
+                let hits: Vec<&'static GlyphItem> = grp
+                    .items
+                    .iter()
+                    .filter(|it| it.matches(q, grp.uk, grp.en))
+                    .collect();
+                if !hits.is_empty() {
+                    built_groups.push((grp.icon, grp.title(lang).to_string(), hits));
+                }
+            }
+        }
+
+        // Category icon strip
+        let cat_tabs: Vec<CategoryTabData> = built_groups
+            .iter()
+            .enumerate()
+            .map(|(gi, (icon, title, _))| CategoryTabData {
+                group_index: gi as i32,
+                icon_name: (*icon).into(),
+                title: title.clone().into(),
+            })
+            .collect();
+        app.set_picker_categories(ModelRc::new(VecModel::from(cat_tabs)));
+
+        // Flatten into GlyphRowData + navigation index
+        self.shown_glyphs.clear();
+        self.picker_group_offsets.clear();
+        let mut slint_rows: Vec<GlyphRowData> = Vec::new();
+        let mut y_cursor: f32 = 0.0;
+        let mut row_idx = 0usize;
+
+        for (gi, (icon, title, items)) in built_groups.into_iter().enumerate() {
+            self.picker_group_offsets.push(y_cursor);
+            slint_rows.push(GlyphRowData {
+                is_header: true,
+                header_title: title.into(),
+                group_index: gi as i32,
+                is_kaomoji: false,
+                cells: ModelRc::default(),
+            });
+            y_cursor += 34.0;
+
+            let is_kaomoji_group = icon == "kaomoji";
+            let cols = if is_kaomoji_group { 3 } else { 8 };
+
+            for chunk in items.chunks(cols) {
+                let mut cells = Vec::with_capacity(chunk.len());
+                for (ci, item) in chunk.iter().enumerate() {
+                    let flat_idx = self.shown_glyphs.len();
+                    let code = item.unicode_label(lang);
+                    self.shown_glyphs.push(PickerEntry {
+                        glyph: item,
+                        group_index: gi,
+                        row_index: row_idx,
+                        col_index: ci,
+                        is_kaomoji_row: is_kaomoji_group,
+                    });
+                    cells.push(GlyphCellData {
+                        index: flat_idx as i32,
+                        glyph: item.glyph.into(),
+                        name: item.name(lang).into(),
+                        code_label: code.into(),
+                        is_kaomoji: item.is_kaomoji(),
+                        flag_iso: item.flag_iso.unwrap_or("").into(),
+                    });
+                }
+                slint_rows.push(GlyphRowData {
+                    is_header: false,
+                    header_title: SharedString::default(),
+                    group_index: gi as i32,
+                    is_kaomoji: is_kaomoji_group,
+                    cells: ModelRc::new(VecModel::from(cells)),
+                });
+                row_idx += 1;
+                y_cursor += 50.0;
+            }
+        }
+
+        let total = self.shown_glyphs.len();
+        let sel = if total == 0 {
+            0
+        } else {
+            self.view().selected_index.min(total - 1)
+        };
+        self.view_mut().selected_index = sel;
+
+        app.set_picker_rows(ModelRc::new(VecModel::from(slint_rows)));
+        app.set_picker_total_count(total as i32);
+        app.set_selected_index(sel as i32);
+        self.sync_selected_glyph_footer(app);
+    }
+
+    fn sync_selected_glyph_footer(&self, app: &AppWindow) {
+        if let Some(entry) = self.shown_glyphs.get(self.view().selected_index) {
+            app.set_selected_glyph_name(entry.glyph.name(self.config.lang).into());
+            app.set_selected_glyph_code(entry.glyph.unicode_label(self.config.lang).into());
+            app.set_active_picker_category(entry.group_index as i32);
+        } else {
+            app.set_selected_glyph_name(SharedString::default());
+            app.set_selected_glyph_code(SharedString::default());
+        }
+    }
+
+    fn scroll_selected_clip_visible(&self, app: &AppWindow) {
+        let idx = self.view().selected_index;
+        if idx >= self.shown_clips.len() {
+            return;
+        }
+        let mut y = 8.0f32;
+        for (i, rec) in self.shown_clips.iter().enumerate() {
+            let h = match rec.kind {
+                ClipKind::Text => 84.0,
+                ClipKind::Image => 80.0,
+                _ => 64.0,
+            };
+            if i == idx {
+                app.invoke_scroll_clip_into_view(y, h);
+                return;
+            }
+            y += h;
+        }
+    }
+
+    fn show_notice(
+        &mut self,
+        app: &AppWindow,
+        text: String,
+        is_error: bool,
+        has_undo: bool,
+        weak: slint::Weak<AppWindow>,
+        ctrl_rc: &Rc<RefCell<Controller>>,
+    ) {
+        self.notice_timer.stop();
+        app.set_notice_text(text.into());
+        app.set_notice_error(is_error);
+        app.set_notice_has_undo(has_undo);
+        app.set_notice_visible(true);
+
+        let duration = if has_undo {
+            Duration::from_millis(5000)
+        } else {
+            Duration::from_millis(1600)
+        };
+        let ctrl_weak = Rc::downgrade(ctrl_rc);
+        self.notice_timer
+            .start(TimerMode::SingleShot, duration, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_notice_visible(false);
+                    app.set_notice_has_undo(false);
+                }
+                if let Some(rc) = ctrl_weak.upgrade() {
+                    if let Some(old) = rc.borrow_mut().pending_undo.take() {
+                        Database::cleanup_image_files(&old);
+                    }
+                }
+            });
+    }
+
+    fn clear_notice(&mut self, app: &AppWindow) {
+        self.notice_timer.stop();
+        app.set_notice_visible(false);
+        app.set_notice_has_undo(false);
+        if let Some(old) = self.pending_undo.take() {
+            Database::cleanup_image_files(&old);
+        }
+    }
+
+    fn ensure_hwnd(&mut self, app: &AppWindow) -> isize {
+        if self.hwnd == 0 {
+            let h = extract_hwnd(app);
+            if h != 0 {
+                self.hwnd = h;
+                configure_popup_window(h, self.resolved_dark(), self.config.material);
+            }
+        }
+        self.hwnd
+    }
+
+    fn open_popup(&mut self, app: &AppWindow, target_section: &str, ctrl_rc: &Rc<RefCell<Controller>>) {
+        let t0 = Instant::now();
+        let _ = self.ensure_hwnd(app);
+        let fg = capture_foreground_window();
+        if fg != 0 && fg != self.hwnd {
+            self.prev_hwnd = fg;
+        }
+
+        // Reset transient state on fresh open
+        for st in self.views.values_mut() {
+            *st = SectionState::fresh();
+        }
+        self.section = target_section.to_string();
+        self.preview_item = None;
+        self.clear_notice(app);
+        self.reload_from_db();
+        self.apply_theme(app);
+
+        app.set_page("list".into());
+        app.set_active_overlay(SharedString::default());
+        app.set_list_scroll_y(0.0);
+        app.set_picker_scroll_y(0.0);
+        app.set_pointer_active(true);
+
+        self.render_current_section(app);
+        position_and_show_popup(
+            self.hwnd,
+            440.0,
+            580.0,
+            self.config.position,
+            self.prev_hwnd,
+        );
+        self.popup_visible = true;
+        app.invoke_focus_search();
+
+        // Start lightweight focus-loss watcher (only active while popup is open -> 0% idle CPU)
+        let our_hwnd = self.hwnd;
+        let weak = app.as_weak();
+        let ctrl_weak = Rc::downgrade(ctrl_rc);
+        self.focus_timer
+            .start(TimerMode::Repeated, Duration::from_millis(120), move || {
+                let fg_now = capture_foreground_window();
+                if fg_now != 0 && fg_now != our_hwnd {
+                    if let (Some(app), Some(rc)) = (weak.upgrade(), ctrl_weak.upgrade()) {
+                        let mut c = rc.borrow_mut();
+                        if c.popup_visible {
+                            c.hide_popup_window(&app);
+                        }
+                    }
+                }
+            });
+
+        let _elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        #[cfg(debug_assertions)]
+        eprintln!("[SparkClip] warm open: {_elapsed_ms:.2} ms");
+    }
+
+    fn hide_popup_window(&mut self, app: &AppWindow) {
+        self.focus_timer.stop();
+        self.popup_visible = false;
+        app.set_active_overlay(SharedString::default());
+        let mut p = app.get_preview_data();
+        p.full_image = Image::default();
+        app.set_preview_data(p);
+        let h = self.ensure_hwnd(app);
+        if h != 0 {
+            hide_popup(h);
+        } else {
+            let _ = app.hide();
+        }
+    }
+
+    fn write_clip_to_clipboard(&self, rec: &ClipRecord, plain: bool) -> bool {
+        if plain {
+            return write_text(&rec.plain_text());
+        }
+        match rec.kind {
+            ClipKind::Image => {
+                if let Some(ref path) = rec.image_path {
+                    if let Some(dib) = load_png_as_dib(Path::new(path)) {
+                        return write_dib(&dib);
+                    }
+                }
+                false
+            }
+            ClipKind::File => {
+                let dir = rec.file_dir.as_deref().unwrap_or("");
+                let full_paths: Vec<String> = rec
+                    .files
+                    .iter()
+                    .map(|f| {
+                        if dir.is_empty() {
+                            f.clone()
+                        } else {
+                            format!("{dir}\\{f}")
+                        }
+                    })
+                    .collect();
+                if !full_paths.is_empty() && write_files(&full_paths) {
+                    true
+                } else {
+                    write_text(&rec.plain_text())
+                }
+            }
+            _ => write_text(&rec.text_content),
+        }
+    }
+
+    fn paste_clip_record(
+        &mut self,
+        app: &AppWindow,
+        rec: ClipRecord,
+        plain: bool,
+        ctrl_rc: &Rc<RefCell<Controller>>,
+    ) {
+        if plain && rec.kind == ClipKind::Image {
+            let msg = self
+                .t(
+                    "У зображення немає текстової версії",
+                    "This image has no text version",
+                )
+                .to_string();
+            self.show_notice(app, msg, true, false, app.as_weak(), ctrl_rc);
+            return;
+        }
+        let ok = self.write_clip_to_clipboard(&rec, plain);
+        let prev = self.prev_hwnd;
+        self.hide_popup_window(app);
+        if ok && prev != 0 {
+            std::thread::spawn(move || {
+                paste_into_window(prev);
+            });
+        }
+    }
+
+    fn paste_text_and_hide(&mut self, app: &AppWindow, text: &str) {
+        let ok = write_text(text);
+        let prev = self.prev_hwnd;
+        self.hide_popup_window(app);
+        if ok && prev != 0 {
+            std::thread::spawn(move || {
+                paste_into_window(prev);
+            });
+        }
+    }
+
+    fn open_preview_for(&mut self, app: &AppWindow, rec: ClipRecord) {
+        self.view_mut().scroll_y = app.get_list_scroll_y();
+        let lang = self.config.lang;
+        let now = Database::now_secs();
+        let meta = format_clip_meta(&rec, now, lang);
+
+        let title = match rec.kind {
+            ClipKind::Image => self.t("Знімок екрана", "Screenshot").to_string(),
+            ClipKind::Text => self.t("Текст", "Text").to_string(),
+            ClipKind::Code => self.t("Фрагмент коду", "Code snippet").to_string(),
+            ClipKind::Url => self.t("Посилання", "Link").to_string(),
+            ClipKind::Color => self.t("Колір", "Color").to_string(),
+            ClipKind::File => format_file_title(&rec, lang),
+        };
+
+        let swatch = if rec.kind == ClipKind::Color {
+            parse_css_color(rec.text_content.trim())
+                .map(|(r, g, b, a)| Color::from_argb_u8(a, r, g, b))
+                .unwrap_or_default()
+        } else {
+            Color::default()
+        };
+
+        let full_image = if rec.kind == ClipKind::Image {
+            rec.image_path
+                .as_deref()
+                .and_then(|p| Image::load_from_path(Path::new(p)).ok())
+                .unwrap_or_default()
+        } else {
+            Image::default()
+        };
+
+        let files: Vec<SharedString> = rec.files.iter().map(|f| SharedString::from(f.as_str())).collect();
+
+        app.set_preview_data(PreviewData {
+            id: rec.id as i32,
+            kind: rec.kind.as_str().into(),
+            title: title.into(),
+            meta: meta.into(),
+            body: rec.text_content.clone().into(),
+            pinned: rec.pinned,
+            swatch_color: swatch,
+            full_image,
+            image_width: rec.image_width as i32,
+            image_height: rec.image_height as i32,
+            file_dir: rec.file_dir.clone().unwrap_or_default().into(),
+            files: ModelRc::new(VecModel::from(files)),
+        });
+        app.set_preview_image_fit(true);
+        app.set_preview_image_zoom(1.0);
+        self.preview_item = Some(rec);
+        app.set_page("preview".into());
+        app.invoke_focus_search();
+    }
+}
+
+fn quantity(n: usize, one: &str, few: &str, many: &str, en: &str, lang: Language) -> String {
+    match lang {
+        Language::En => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
+        Language::Uk => {
+            let m100 = n % 100;
+            let m10 = n % 10;
+            let form = if (11..=14).contains(&m100) {
+                many
+            } else if m10 == 1 {
+                one
+            } else if (2..=4).contains(&m10) {
+                few
+            } else {
+                many
+            };
+            format!("{n} {form}")
+        }
+    }
+}
+
+fn time_ago(updated_at: i64, now: i64, lang: Language) -> String {
+    let diff = (now - updated_at).max(0);
+    if diff < 60 {
+        return match lang {
+            Language::Uk => "щойно".into(),
+            Language::En => "just now".into(),
+        };
+    }
+    let mins = diff / 60;
+    if mins < 60 {
+        return match lang {
+            Language::Uk => format!("{mins} хв тому"),
+            Language::En => format!("{mins}m ago"),
+        };
+    }
+    let hours = mins / 60;
+    if hours < 24 {
+        return match lang {
+            Language::Uk => format!("{hours} год тому"),
+            Language::En => format!("{hours}h ago"),
+        };
+    }
+    let days = hours / 24;
+    match lang {
+        Language::Uk => format!("{days} дн тому"),
+        Language::En => format!("{days}d ago"),
+    }
+}
+
+fn format_size(bytes: u64, lang: Language) -> String {
+    if bytes >= 1024 * 1024 {
+        let mb = bytes as f64 / (1024.0 * 1024.0);
+        match lang {
+            Language::Uk => format!("{mb:.1} МБ"),
+            Language::En => format!("{mb:.1} MB"),
+        }
+    } else {
+        let kb = ((bytes + 1023) / 1024).max(1);
+        match lang {
+            Language::Uk => format!("{kb} КБ"),
+            Language::En => format!("{kb} KB"),
+        }
+    }
+}
+
+fn format_file_title(rec: &ClipRecord, lang: Language) -> String {
+    if rec.files.len() == 1 {
+        rec.files[0].clone()
+    } else {
+        quantity(rec.files.len(), "файл", "файли", "файлів", "file", lang)
+    }
+}
+
+fn format_clip_title(rec: &ClipRecord, lang: Language) -> (String, String) {
+    match rec.kind {
+        ClipKind::Image => (
+            match lang {
+                Language::Uk => "Знімок екрана".into(),
+                Language::En => "Screenshot".into(),
+            },
+            String::new(),
+        ),
+        ClipKind::File => (format_file_title(rec, lang), String::new()),
+        ClipKind::Color => (rec.text_content.trim().to_string(), String::new()),
+        ClipKind::Code => {
+            let first = rec.text_content.lines().next().unwrap_or("").trim();
+            (first.to_string(), String::new())
+        }
+        ClipKind::Url => split_url(&rec.text_content),
+        ClipKind::Text => {
+            let preview: String = rec
+                .text_content
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let truncated: String = preview.chars().take(160).collect();
+            (truncated, String::new())
+        }
+    }
+}
+
+fn format_clip_meta(rec: &ClipRecord, now: i64, lang: Language) -> String {
+    let age = time_ago(rec.updated_at, now, lang);
+    match rec.kind {
+        ClipKind::Image => {
+            let kb = format_size(rec.byte_size, lang);
+            format!("{}×{} · {kb} · {age}", rec.image_width, rec.image_height)
+        }
+        ClipKind::File => {
+            let dir = rec.file_dir.as_deref().unwrap_or("");
+            if dir.is_empty() {
+                age
+            } else {
+                format!("{dir} · {age}")
+            }
+        }
+        ClipKind::Text => {
+            let lines = rec.text_content.lines().count();
+            let metric = if lines > 2 {
+                quantity(lines, "рядок", "рядки", "рядків", "line", lang)
+            } else {
+                quantity(
+                    rec.text_content.chars().count(),
+                    "символ",
+                    "символи",
+                    "символів",
+                    "character",
+                    lang,
+                )
+            };
+            format!("{} · {metric} · {age}", rec.source_app)
+        }
+        _ => {
+            if let Some(ref code_lang) = rec.language {
+                format!("{} · {code_lang} · {age}", rec.source_app)
+            } else {
+                format!("{} · {age}", rec.source_app)
+            }
+        }
+    }
+}
+
+fn extract_hwnd(app: &AppWindow) -> isize {
+    if let Ok(wh) = app.window().window_handle().window_handle() {
+        if let RawWindowHandle::Win32(h) = wh.as_raw() {
+            return h.hwnd.get();
+        }
+    }
+    0
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    // Ensure only a single SparkClip instance runs
+    let Some(_instance_guard) = acquire_single_instance() else {
+        return Ok(());
+    };
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "-m");
+
+    let config = Config::load();
+    let db = Arc::new(Mutex::new(
+        Database::open(&Config::db_path(), &Config::images_dir())
+            .expect("Failed to open SparkClip SQLite database"),
+    ));
+
+    // Initial retention prune
+    if let Ok(d) = db.lock() {
+        let _ = d.prune(config.history_limit, config.retention_days);
+    }
+
     let app = AppWindow::new()?;
-    app.run()
+
+    // Off-thread image encoder so copying 4K screenshots never stalls the listener or UI
+    let (img_tx, img_rx) = mpsc::channel::<(Vec<u8>, String)>();
+    let db_for_img = Arc::clone(&db);
+    let weak_for_img = app.as_weak();
+    let images_dir = Config::images_dir();
+    let shared_cfg_for_service = Arc::new(Mutex::new((
+        config.ignore_passwords,
+        config.excluded_apps.clone(),
+        config.history_limit,
+        config.retention_days,
+        false, // paused
+    )));
+    let cfg_for_img = Arc::clone(&shared_cfg_for_service);
+
+    std::thread::Builder::new()
+        .name("sparkclip-img".into())
+        .spawn(move || {
+            while let Ok((dib_bytes, source_app)) = img_rx.recv() {
+                if let Some(rgba) = dib_to_rgba(&dib_bytes) {
+                    if let Ok(saved) = save_rgba_image(&rgba, &images_dir) {
+                        if let Ok(d) = db_for_img.lock() {
+                            let _ = d.insert_image(
+                                &saved.content_hash,
+                                &saved.full_path,
+                                &saved.thumb_path,
+                                saved.width,
+                                saved.height,
+                                saved.byte_size,
+                                &source_app,
+                            );
+                            if let Ok(c) = cfg_for_img.lock() {
+                                let _ = d.prune(c.2, c.3);
+                            }
+                        }
+                        let weak = weak_for_img.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(app) = weak.upgrade() {
+                                app.invoke_search_changed(app.get_search_query());
+                            }
+                        });
+                    }
+                }
+            }
+        })
+        .expect("spawn image worker");
+
+    // Channel from background Win32 service -> Slint UI thread
+    let (ui_ev_tx, ui_ev_rx) = mpsc::channel::<ServiceEvent>();
+    let db_for_clip = Arc::clone(&db);
+    let cfg_for_clip = Arc::clone(&shared_cfg_for_service);
+    let ui_ev_tx_clone = ui_ev_tx.clone();
+
+    let service = start_background_service(
+        config.hotkey.clone(),
+        config.emoji_hotkey.clone(),
+        config.lang == Language::Uk,
+        move |ev| match ev {
+            ServiceEvent::ClipboardChanged => {
+                let (ignore_pw, excluded, limit, days, paused) = cfg_for_clip
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or((true, vec![], 500, 30, false));
+                if paused {
+                    return;
+                }
+                if let Some(payload) = read_clipboard(ignore_pw, &excluded) {
+                    match payload {
+                        ClipboardPayload::Text { text, source_app } => {
+                            if let Ok(d) = db_for_clip.lock() {
+                                let _ = d.insert_text(&text, &source_app);
+                                let _ = d.prune(limit, days);
+                            }
+                            let _ = ui_ev_tx_clone.send(ServiceEvent::ClipboardChanged);
+                        }
+                        ClipboardPayload::Files { paths, source_app } => {
+                            if let Ok(d) = db_for_clip.lock() {
+                                let _ = d.insert_files(&paths, &source_app);
+                                let _ = d.prune(limit, days);
+                            }
+                            let _ = ui_ev_tx_clone.send(ServiceEvent::ClipboardChanged);
+                        }
+                        ClipboardPayload::Dib { bytes, source_app } => {
+                            let _ = img_tx.send((bytes, source_app));
+                        }
+                    }
+                }
+            }
+            other => {
+                let _ = ui_ev_tx_clone.send(other);
+            }
+        },
+    );
+
+    let ctrl = Rc::new(RefCell::new(Controller::new(config, db, service)));
+
+    // Keep background service notified via Slint event loop wakeup
+    let ctrl_for_ev = Rc::clone(&ctrl);
+    let weak_for_ev = app.as_weak();
+    let shared_cfg_for_ev = Arc::clone(&shared_cfg_for_service);
+    std::thread::Builder::new()
+        .name("sparkclip-ui-bridge".into())
+        .spawn(move || {
+            while let Ok(ev) = ui_ev_rx.recv() {
+                let weak = weak_for_ev.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        match ev {
+                            ServiceEvent::ClipboardChanged => {
+                                app.invoke_search_changed(app.get_search_query());
+                            }
+                            ServiceEvent::OpenClipboard => {
+                                app.invoke_section_changed("__open_history".into());
+                            }
+                            ServiceEvent::OpenEmoji => {
+                                app.invoke_section_changed("__open_emoji".into());
+                            }
+                            ServiceEvent::TogglePause => {
+                                app.invoke_toggle_pause();
+                            }
+                            ServiceEvent::ClearUnpinned => {
+                                app.invoke_section_changed("__open_clear".into());
+                            }
+                            ServiceEvent::OpenSettings => {
+                                app.invoke_section_changed("__open_settings".into());
+                            }
+                            ServiceEvent::Quit => {
+                                let _ = slint::quit_event_loop();
+                            }
+                        }
+                    }
+                });
+            }
+        })
+        .expect("spawn ui bridge");
+
+    // Pre-warm window once to get HWND & apply Windows 11 DWM Rounded corners + topmost
+    app.show()?;
+    {
+        let mut c = ctrl.borrow_mut();
+        c.apply_theme(&app);
+        c.render_current_section(&app);
+    }
+
+    // Configure HWND once winit realizes the native window on the first event-loop tick
+    let _init_timer = Timer::default();
+    {
+        let ctrl_init = Rc::clone(&ctrl);
+        let weak_init = app.as_weak();
+        _init_timer.start(TimerMode::SingleShot, Duration::from_millis(25), move || {
+            let Some(app) = weak_init.upgrade() else { return };
+            let mut c = ctrl_init.borrow_mut();
+            let h = c.ensure_hwnd(&app);
+            if h != 0 {
+                if start_minimized {
+                    hide_popup(h);
+                    c.popup_visible = false;
+                } else {
+                    position_and_show_popup(h, 440.0, 580.0, WindowPosition::Center, 0);
+                    c.popup_visible = true;
+                    app.invoke_focus_search();
+                }
+            }
+        });
+    }
+
+    // Intercept window close (Alt+F4) -> hide instead of quitting
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.window().on_close_requested(move || {
+            if let Some(app) = weak.upgrade() {
+                ctrl.borrow_mut().hide_popup_window(&app);
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+    }
+
+    // Section changes & internal wakeup commands
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_section_changed(move |sec| {
+            let Some(app) = weak.upgrade() else { return };
+            let s = sec.as_str();
+            match s {
+                "__open_history" => {
+                    let already_open = ctrl.borrow().popup_visible && ctrl.borrow().section == "history";
+                    if already_open {
+                        ctrl.borrow_mut().hide_popup_window(&app);
+                    } else {
+                        ctrl.borrow_mut().open_popup(&app, "history", &ctrl);
+                    }
+                    return;
+                }
+                "__open_emoji" => {
+                    let already_open = ctrl.borrow().popup_visible && ctrl.borrow().section == "emoji";
+                    if already_open {
+                        ctrl.borrow_mut().hide_popup_window(&app);
+                    } else {
+                        ctrl.borrow_mut().open_popup(&app, "emoji", &ctrl);
+                    }
+                    return;
+                }
+                "__open_settings" => {
+                    ctrl.borrow_mut().open_popup(&app, "history", &ctrl);
+                    app.set_page("settings".into());
+                    return;
+                }
+                "__open_clear" => {
+                    ctrl.borrow_mut().open_popup(&app, "history", &ctrl);
+                    if app.get_has_unpinned() {
+                        app.set_active_overlay("confirm-clear".into());
+                    }
+                    return;
+                }
+                _ => {}
+            }
+
+            let mut c = ctrl.borrow_mut();
+            if app.get_page().as_str() == "list" {
+                let sy = if c.is_picker() {
+                    app.get_picker_scroll_y()
+                } else {
+                    app.get_list_scroll_y()
+                };
+                c.view_mut().scroll_y = sy;
+            }
+            c.clear_notice(&app);
+            c.section = s.to_string();
+            app.set_page("list".into());
+            c.render_current_section(&app);
+            let restore_y = c.view().scroll_y;
+            if c.is_picker() {
+                app.set_picker_scroll_y(restore_y);
+            } else {
+                app.set_list_scroll_y(restore_y);
+            }
+            app.invoke_focus_search();
+        });
+    }
+
+    // Search changed (also triggered when new clipboard item arrives)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_search_changed(move |query| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.reload_from_db();
+            let prev_q = c.view().query.clone();
+            let new_q = query.to_string();
+            if prev_q != new_q {
+                c.view_mut().query = new_q;
+                c.view_mut().selected_index = 0;
+                c.view_mut().scroll_y = 0.0;
+                app.set_list_scroll_y(0.0);
+                app.set_picker_scroll_y(0.0);
+            }
+            c.render_current_section(&app);
+        });
+    }
+
+    // Type filter changed
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_filter_changed(move |f| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.view_mut().filter = f.to_string();
+            c.view_mut().selected_index = 0;
+            c.view_mut().scroll_y = 0.0;
+            app.set_list_scroll_y(0.0);
+            c.render_current_section(&app);
+        });
+    }
+
+    // Direct selection
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_select_index(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let max_len = if c.is_picker() {
+                c.shown_glyphs.len()
+            } else {
+                c.shown_clips.len()
+            };
+            if max_len == 0 {
+                return;
+            }
+            let clamped = (idx.max(0) as usize).min(max_len - 1);
+            c.view_mut().selected_index = clamped;
+            app.set_selected_index(clamped as i32);
+            if c.is_picker() {
+                c.sync_selected_glyph_footer(&app);
+            }
+        });
+    }
+
+    // Keyboard linear selection move
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_move_selection(move |delta| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let max_len = if c.is_picker() {
+                c.shown_glyphs.len()
+            } else {
+                c.shown_clips.len()
+            };
+            if max_len == 0 {
+                return;
+            }
+            let cur = c.view().selected_index as isize;
+            let next = if delta <= -1000 {
+                0
+            } else if delta >= 1000 {
+                (max_len - 1) as isize
+            } else {
+                (cur + delta as isize).clamp(0, (max_len - 1) as isize)
+            } as usize;
+
+            c.view_mut().selected_index = next;
+            app.set_selected_index(next as i32);
+            if c.is_picker() {
+                c.sync_selected_glyph_footer(&app);
+            } else {
+                c.scroll_selected_clip_visible(&app);
+            }
+        });
+    }
+
+    // Keyboard vertical grid navigation in Emoji/Symbols picker
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_move_picker_vertical(move |dir| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if c.shown_glyphs.is_empty() {
+                return;
+            }
+            let cur = c.view().selected_index;
+            let Some(cur_entry) = c.shown_glyphs.get(cur) else { return };
+            let cur_row = cur_entry.row_index as isize;
+            let target_row = cur_row + dir as isize;
+            if target_row < 0 {
+                return;
+            }
+            let cur_x_frac = if cur_entry.is_kaomoji_row {
+                (cur_entry.col_index as f32 + 0.5) / 3.0
+            } else {
+                (cur_entry.col_index as f32 + 0.5) / 8.0
+            };
+
+            let mut best: Option<(usize, f32)> = None;
+            for (i, e) in c.shown_glyphs.iter().enumerate() {
+                if e.row_index as isize == target_row {
+                    let xf = if e.is_kaomoji_row {
+                        (e.col_index as f32 + 0.5) / 3.0
+                    } else {
+                        (e.col_index as f32 + 0.5) / 8.0
+                    };
+                    let dist = (xf - cur_x_frac).abs();
+                    if best.map(|(_, d)| dist < d).unwrap_or(true) {
+                        best = Some((i, dist));
+                    }
+                }
+            }
+            if let Some((next_idx, _)) = best {
+                c.view_mut().selected_index = next_idx;
+                app.set_selected_index(next_idx as i32);
+                c.sync_selected_glyph_footer(&app);
+            }
+        });
+    }
+
+    // Picker category jump
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_picker_category_clicked(move |gi| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let g = gi.max(0) as usize;
+            if let Some(first_idx) = c.shown_glyphs.iter().position(|e| e.group_index == g) {
+                c.view_mut().selected_index = first_idx;
+                app.set_selected_index(first_idx as i32);
+                c.sync_selected_glyph_footer(&app);
+            }
+            if let Some(&y) = c.picker_group_offsets.get(g) {
+                app.invoke_scroll_picker_to(y);
+            }
+            app.invoke_focus_search();
+        });
+    }
+
+    // Paste clip (Enter / Shift+Enter / click / 1..9)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_paste_clip(move |idx, plain| {
+            let Some(app) = weak.upgrade() else { return };
+            let rec_opt = {
+                let c = ctrl.borrow();
+                if app.get_page().as_str() == "preview" {
+                    c.preview_item.clone()
+                } else {
+                    c.shown_clips.get(idx.max(0) as usize).cloned()
+                }
+            };
+            if let Some(rec) = rec_opt {
+                ctrl.borrow_mut().paste_clip_record(&app, rec, plain, &ctrl);
+            }
+        });
+    }
+
+    // Paste glyph (click)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_paste_glyph(move |glyph| {
+            let Some(app) = weak.upgrade() else { return };
+            let g = glyph.to_string();
+            let mut c = ctrl.borrow_mut();
+            if c.section == "emoji" {
+                c.config.push_recent_emoji(&g);
+            } else {
+                c.config.push_recent_symbol(&g);
+            }
+            let _ = c.config.save();
+            c.paste_text_and_hide(&app, &g);
+        });
+    }
+
+    // Paste currently selected glyph (Enter)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_paste_current_glyph(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let glyph_opt = {
+                let c = ctrl.borrow();
+                c.shown_glyphs
+                    .get(c.view().selected_index)
+                    .map(|e| e.glyph.glyph.to_string())
+            };
+            if let Some(g) = glyph_opt {
+                let mut c = ctrl.borrow_mut();
+                if c.section == "emoji" {
+                    c.config.push_recent_emoji(&g);
+                } else {
+                    c.config.push_recent_symbol(&g);
+                }
+                let _ = c.config.save();
+                c.paste_text_and_hide(&app, &g);
+            }
+        });
+    }
+
+    // Copy selected without hiding (Ctrl+C)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_copy_selected(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let ok = if c.is_picker() {
+                c.shown_glyphs
+                    .get(c.view().selected_index)
+                    .map(|e| write_text(e.glyph.glyph))
+                    .unwrap_or(false)
+            } else {
+                let rec = if app.get_page().as_str() == "preview" {
+                    c.preview_item.clone()
+                } else {
+                    c.shown_clips.get(c.view().selected_index).cloned()
+                };
+                rec.map(|r| c.write_clip_to_clipboard(&r, false)).unwrap_or(false)
+            };
+            let msg = if ok {
+                c.t("Скопійовано", "Copied").to_string()
+            } else {
+                c.t("Не вдалося скопіювати", "Copy failed").to_string()
+            };
+            c.show_notice(&app, msg, !ok, false, app.as_weak(), &ctrl);
+        });
+    }
+
+    // Pin / Unpin (Ctrl+P / button)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_toggle_pin_clip(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let id_opt = if app.get_page().as_str() == "preview" {
+                c.preview_item.as_ref().map(|r| r.id)
+            } else {
+                c.shown_clips.get(idx.max(0) as usize).map(|r| r.id)
+            };
+            let Some(id) = id_opt else { return };
+            let pinned_now = c
+                .db
+                .lock()
+                .ok()
+                .and_then(|d| d.toggle_pin(id).ok())
+                .unwrap_or(false);
+            c.reload_from_db();
+            if app.get_page().as_str() == "preview" {
+                if let Some(ref mut p) = c.preview_item {
+                    p.pinned = pinned_now;
+                }
+                let mut pd = app.get_preview_data();
+                pd.pinned = pinned_now;
+                app.set_preview_data(pd);
+            } else {
+                c.render_current_section(&app);
+            }
+            let msg = if pinned_now {
+                c.t("Закріплено", "Pinned").to_string()
+            } else {
+                c.t("Відкріплено", "Unpinned").to_string()
+            };
+            c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+            app.invoke_focus_search();
+        });
+    }
+
+    // Delete with 5s Undo
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_delete_clip(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let id_opt = if app.get_page().as_str() == "preview" {
+                c.preview_item.as_ref().map(|r| r.id)
+            } else {
+                c.shown_clips.get(idx.max(0) as usize).map(|r| r.id)
+            };
+            let Some(id) = id_opt else { return };
+            if let Some(old) = c.pending_undo.take() {
+                Database::cleanup_image_files(&old);
+            }
+            let deleted = c
+                .db
+                .lock()
+                .ok()
+                .and_then(|d| d.delete_by_id(id).ok())
+                .flatten();
+            if let Some(rec) = deleted {
+                c.pending_undo = Some(rec);
+                c.reload_from_db();
+                if app.get_page().as_str() == "preview" {
+                    c.preview_item = None;
+                    app.set_page("list".into());
+                }
+                c.render_current_section(&app);
+                let msg = c.t("Запис видалено", "Item deleted").to_string();
+                c.show_notice(&app, msg, false, true, app.as_weak(), &ctrl);
+                app.invoke_focus_search();
+            }
+        });
+    }
+
+    // Undo Delete
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_undo_delete(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if let Some(rec) = c.pending_undo.take() {
+                let restored_id = rec.id;
+                if let Ok(d) = c.db.lock() {
+                    let _ = d.restore_record(&rec);
+                }
+                c.notice_timer.stop();
+                app.set_notice_visible(false);
+                app.set_notice_has_undo(false);
+                c.reload_from_db();
+                c.render_current_section(&app);
+                if let Some(pos) = c.shown_clips.iter().position(|r| r.id == restored_id) {
+                    c.view_mut().selected_index = pos;
+                    app.set_selected_index(pos as i32);
+                    c.scroll_selected_clip_visible(&app);
+                }
+                app.invoke_focus_search();
+            }
+        });
+    }
+
+    // Open Quick Preview (Space)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_preview(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let rec_opt = ctrl.borrow().shown_clips.get(idx.max(0) as usize).cloned();
+            if let Some(rec) = rec_opt {
+                ctrl.borrow_mut().open_preview_for(&app, rec);
+            }
+        });
+    }
+
+    // Open Inline Editor
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_editor(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let text = ctrl
+                .borrow()
+                .preview_item
+                .as_ref()
+                .map(|r| r.text_content.clone())
+                .unwrap_or_default();
+            app.set_editor_text(text.into());
+            app.set_page("editor".into());
+        });
+    }
+
+    // Open External (Explorer for files / Default viewer for images)
+    {
+        let ctrl = Rc::clone(&ctrl);
+        app.on_open_external_preview(move || {
+            let c = ctrl.borrow();
+            if let Some(ref rec) = c.preview_item {
+                match rec.kind {
+                    ClipKind::File => {
+                        if let Some(ref dir) = rec.file_dir {
+                            open_in_explorer(dir, rec.files.first().map(|s| s.as_str()));
+                        }
+                    }
+                    ClipKind::Image => {
+                        if let Some(ref p) = rec.image_path {
+                            open_shell_path(p);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    // Paste / Copy from working-copy editor
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_paste_edited(move |text| {
+            let Some(app) = weak.upgrade() else { return };
+            ctrl.borrow_mut().paste_text_and_hide(&app, text.as_str());
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_copy_edited(move |text| {
+            let Some(app) = weak.upgrade() else { return };
+            let ok = write_text(text.as_str());
+            let mut c = ctrl.borrow_mut();
+            let msg = if ok {
+                c.t("Скопійовано", "Copied").to_string()
+            } else {
+                c.t("Не вдалося скопіювати", "Copy failed").to_string()
+            };
+            c.show_notice(&app, msg, !ok, false, app.as_weak(), &ctrl);
+        });
+    }
+
+    // Pause / Resume recording
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_toggle_pause(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.paused = !c.paused;
+            if let Ok(mut g) = shared_cfg.lock() {
+                g.4 = c.paused;
+            }
+            c.service.update_tray(c.is_uk(), c.paused);
+            app.set_paused(c.paused);
+            if c.is_picker() || !c.paused {
+                let msg = if c.paused {
+                    c.t("Запис на паузі", "Recording paused").to_string()
+                } else {
+                    c.t("Запис відновлено", "Recording resumed").to_string()
+                };
+                c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+            }
+        });
+    }
+
+    // Confirm clear unpinned
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_confirm_clear_unpinned(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let removed = c
+                .db
+                .lock()
+                .ok()
+                .and_then(|d| d.clear_unpinned().ok())
+                .unwrap_or(0);
+            c.thumb_cache.clear();
+            c.reload_from_db();
+            c.view_mut().selected_index = 0;
+            c.view_mut().scroll_y = 0.0;
+            app.set_list_scroll_y(0.0);
+            c.render_current_section(&app);
+            let msg = if c.is_uk() {
+                format!("Видалено записів: {removed}")
+            } else {
+                format!("Items removed: {removed}")
+            };
+            c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+            app.invoke_focus_search();
+        });
+    }
+
+    // Navigation: Settings, Shortcuts, Excluded, Back, Dismiss
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_settings(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if app.get_page().as_str() == "list" {
+                c.view_mut().scroll_y = app.get_list_scroll_y();
+            }
+            c.sync_settings_props(&app);
+            app.set_page("settings".into());
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_open_shortcuts(move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_page("keys".into());
+            }
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_excluded(move || {
+            if let Some(app) = weak.upgrade() {
+                ctrl.borrow().sync_settings_props(&app);
+                app.set_page("excluded".into());
+            }
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_go_back(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let cur = app.get_page().to_string();
+            match cur.as_str() {
+                "editor" => app.set_page("preview".into()),
+                "excluded" => {
+                    ctrl.borrow().sync_settings_props(&app);
+                    app.set_page("settings".into());
+                }
+                _ => {
+                    let mut c = ctrl.borrow_mut();
+                    c.preview_item = None;
+                    let mut pd = app.get_preview_data();
+                    pd.full_image = Image::default();
+                    app.set_preview_data(pd);
+                    app.set_page("list".into());
+                    c.render_current_section(&app);
+                    let sy = if c.is_picker() {
+                        c.view().scroll_y
+                    } else {
+                        c.view().scroll_y
+                    };
+                    if c.is_picker() {
+                        app.set_picker_scroll_y(sy);
+                    } else {
+                        app.set_list_scroll_y(sy);
+                    }
+                    app.invoke_focus_search();
+                }
+            }
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_dismiss_popup(move || {
+            if let Some(app) = weak.upgrade() {
+                ctrl.borrow_mut().hide_popup_window(&app);
+            }
+        });
+    }
+
+    // === SETTINGS CALLBACKS ===
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_cycle_hotkey(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.hotkey = match c.config.hotkey.as_str() {
+                "Win+V" => "Alt+V".into(),
+                "Alt+V" => "Ctrl+Shift+V".into(),
+                _ => "Win+V".into(),
+            };
+            let _ = c.config.save();
+            c.service
+                .reload_hotkeys(&c.config.hotkey, &c.config.emoji_hotkey);
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_cycle_position(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.position = match c.config.position {
+                WindowPosition::Cursor => WindowPosition::Caret,
+                WindowPosition::Caret => WindowPosition::Center,
+                WindowPosition::Center => WindowPosition::Corner,
+                WindowPosition::Corner => WindowPosition::Cursor,
+            };
+            let _ = c.config.save();
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_set_lang(move |lang| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.lang = Language::from_str_lossy(lang.as_str());
+            let _ = c.config.save();
+            c.service.update_tray(c.is_uk(), c.paused);
+            c.apply_theme(&app);
+            c.render_current_section(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_set_startup_toggle(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let next = !c.config.startup;
+            if set_autostart(next) {
+                c.config.startup = next;
+                let _ = c.config.save();
+            }
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_set_theme(move |th| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.theme = ThemeMode::from_str_lossy(th.as_str());
+            let _ = c.config.save();
+            c.apply_theme(&app);
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_set_material(move |mat| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.material = MaterialMode::from_str_lossy(mat.as_str());
+            let _ = c.config.save();
+            c.apply_theme(&app);
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_set_accent(move |acc| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.accent = AccentMode::from_str_lossy(acc.as_str());
+            let _ = c.config.save();
+            c.apply_theme(&app);
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_cycle_limit(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.history_limit = match c.config.history_limit {
+                100 => 250,
+                250 => 500,
+                500 => 1000,
+                _ => 100,
+            };
+            let _ = c.config.save();
+            if let Ok(mut g) = shared_cfg.lock() {
+                g.2 = c.config.history_limit;
+            }
+            if let Ok(d) = c.db.lock() {
+                let _ = d.prune(c.config.history_limit, c.config.retention_days);
+            }
+            c.reload_from_db();
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_cycle_days(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.retention_days = match c.config.retention_days {
+                1 => 7,
+                7 => 30,
+                30 => 90,
+                90 => 0,
+                _ => 1,
+            };
+            let _ = c.config.save();
+            if let Ok(mut g) = shared_cfg.lock() {
+                g.3 = c.config.retention_days;
+            }
+            if let Ok(d) = c.db.lock() {
+                let _ = d.prune(c.config.history_limit, c.config.retention_days);
+            }
+            c.reload_from_db();
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_toggle_passwords(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.ignore_passwords = !c.config.ignore_passwords;
+            let _ = c.config.save();
+            if let Ok(mut g) = shared_cfg.lock() {
+                g.0 = c.config.ignore_passwords;
+            }
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_add_excluded_app(move |raw| {
+            let Some(app) = weak.upgrade() else { return };
+            let exe = raw.trim();
+            let mut c = ctrl.borrow_mut();
+            if !exe.to_ascii_lowercase().ends_with(".exe")
+                || exe.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+            {
+                let msg = c
+                    .t(
+                        "Укажіть назву файлу з розширенням .exe",
+                        "Enter a filename ending in .exe",
+                    )
+                    .to_string();
+                c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                return;
+            }
+            if c.config
+                .excluded_apps
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(exe))
+            {
+                let msg = c.t("Програма вже у списку", "Already excluded").to_string();
+                c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                return;
+            }
+            c.config.excluded_apps.push(exe.to_string());
+            let _ = c.config.save();
+            if let Ok(mut g) = shared_cfg.lock() {
+                g.1 = c.config.excluded_apps.clone();
+            }
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let shared_cfg = Arc::clone(&shared_cfg_for_ev);
+        app.on_remove_excluded_app(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let i = idx.max(0) as usize;
+            if i < c.config.excluded_apps.len() {
+                c.config.excluded_apps.remove(i);
+                let _ = c.config.save();
+                if let Ok(mut g) = shared_cfg.lock() {
+                    g.1 = c.config.excluded_apps.clone();
+                }
+                c.sync_settings_props(&app);
+            }
+        });
+    }
+
+    // Run until explicit Tray -> Quit (never exits when popup is hidden!)
+    let res = slint::run_event_loop_until_quit();
+    ctrl_for_ev.borrow().service.shutdown();
+    res
 }
