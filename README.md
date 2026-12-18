@@ -73,7 +73,7 @@ Download `SparkClip-Setup-vX.Y.Z.exe` from [**GitHub Releases**](https://github.
 ### Option 2: Portable Single-EXE
 Download `sparkclip.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest) and run it anywhere. Pass `--minimized` to launch straight into the system tray.
 
-> **Supply-Chain Trust:** Every binary and installer is built directly on GitHub-hosted `windows-latest` runners from public source, accompanied by `SHA256SUMS.txt` and cryptographic **GitHub Build Provenance Attestations (SLSA)**.
+> **Windows SmartScreen & Supply-Chain Trust:** Because SparkClip is a free, independent open-source project without a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run — click **More info → Run anyway** to proceed. Every binary and installer is compiled directly from this repository's public source code on GitHub-hosted `windows-latest` runners (never uploaded from a local machine) and ships with `SHA256SUMS.txt` plus cryptographic **GitHub Build Provenance Attestations (SLSA)** — or you can [build from source](#build-from-source) yourself.
 
 ---
 
