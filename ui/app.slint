@@ -5,7 +5,7 @@ import { IconButton, KeyCap } from "components/common.slint";
 import { ClipRow } from "components/clip_row.slint";
 import { PickerView } from "components/picker_view.slint";
 import { PreviewView, EditorView } from "components/preview_view.slint";
-import { SettingsView, ExcludedAppsView, ShortcutsView } from "components/settings_view.slint";
+import { SettingsView, ExcludedAppsView, ShortcutsView, UpdateView } from "components/settings_view.slint";
 import { FilterMenuOverlay, MoreMenuOverlay, ItemContextMenuOverlay, ConfirmClearOverlay } from "components/overlays.slint";
 import { ScrollView } from "std-widgets.slint";
 
@@ -148,11 +148,13 @@ export component AppWindow inherits Window {
     in-out property <string> editor-text: "";
     in-out property <float> preview-image-zoom: 1.0;
     in-out property <bool> preview-image-fit: true;
+    in-out property <bool> ocr-busy: false;
+    in property <bool> preview-is-json: false;
 
-    // Settings state
+    // Settings & Updates state
     in property <string> pref-hotkey: "Win+V";
     in property <string> pref-position: "cursor";
-    in property <string> pref-lang: "uk";
+    in property <string> pref-lang: "en";
     in property <bool> pref-startup: false;
     in property <string> pref-theme: "system";
     in property <string> pref-material: "mica";
@@ -164,6 +166,14 @@ export component AppWindow inherits Window {
     in property <string> db-summary: "";
     in property <bool> has-unpinned: false;
     in property <int> unpinned-count: 0;
+    in property <bool> pref-check-updates: true;
+    in-out property <bool> update-available: false;
+    in-out property <bool> update-checking: false;
+    in-out property <bool> update-downloading: false;
+    in property <string> current-version: "0.1.0";
+    in property <string> latest-version: "";
+    in property <string> update-changelog: "";
+    in property <string> update-status: "";
 
     // Overlays & Toasts
     in-out property <string> active-overlay: ""; // "" | filter | more | context | confirm-clear
@@ -225,6 +235,18 @@ export component AppWindow inherits Window {
     callback toggle-passwords();
     callback add-excluded-app(string);
     callback remove-excluded-app(int);
+
+    // OCR, Save PNG, Transforms & Updates callbacks
+    callback run-ocr();
+    callback save-image();
+    callback open-item-url(int);
+    callback transform-clip(int, string, bool); // (idx, kind, paste_directly)
+    callback toggle-check-updates();
+    callback check-updates-now();
+    callback open-update-view();
+    callback install-update();
+    callback skip-update();
+    callback open-release-page();
 
     // Focus helper callable from Rust when popup opens
     public function focus-search() {
@@ -318,6 +340,10 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 if root.preview-data.kind == "image" {
+                    if ev.modifiers.control && (ev.text == "s" || ev.text == "S") {
+                        root.save-image();
+                        return accept;
+                    }
                     if ev.text == "+" || ev.text == "=" {
                         if root.preview-image-fit {
                             root.preview-image-fit = false;
@@ -637,12 +663,24 @@ export component AppWindow inherits Window {
                             background: Theme.border;
                         }
 
-                        // Settings gear button
-                        IconButton {
+                        // Settings gear button with silent update dot
+                        Rectangle {
                             y: (parent.height - 3px - self.height) / 2;
-                            icon: @image-url("../assets/icons/gear.svg");
-                            icon-size: 19px;
-                            clicked => { root.open-settings(); }
+                            width: Theme.hit-size;
+                            height: Theme.hit-size;
+                            IconButton {
+                                icon: @image-url("../assets/icons/gear.svg");
+                                icon-size: 19px;
+                                clicked => { root.open-settings(); }
+                            }
+                            if root.update-available: Rectangle {
+                                x: parent.width - 8px;
+                                y: 4px;
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Theme.accent;
+                            }
                         }
                     }
                 }
@@ -1057,12 +1095,18 @@ export component AppWindow inherits Window {
                 item: root.preview-data;
                 image-zoom <=> root.preview-image-zoom;
                 image-fit-mode <=> root.preview-image-fit;
+                ocr-busy: root.ocr-busy;
+                is-json: root.preview-is-json;
                 back => { root.go-back(); }
                 paste(plain) => { root.paste-clip(root.selected-index, plain); }
                 copy => { root.copy-selected(); }
                 toggle-pin => { root.toggle-pin-clip(root.selected-index); }
                 open-editor => { root.open-editor(); }
                 open-external => { root.open-external-preview(); }
+                run-ocr => { root.run-ocr(); }
+                save-image => { root.save-image(); }
+                open-url => { root.open-item-url(-1); }
+                transform(k) => { root.transform-clip(-1, k, false); }
             }
 
             // === INLINE WORKING-COPY EDITOR ===
@@ -1093,6 +1137,11 @@ export component AppWindow inherits Window {
                 excluded-count: root.excluded-apps.length;
                 db-summary: root.db-summary;
                 has-unpinned: root.has-unpinned;
+                pref-check-updates: root.pref-check-updates;
+                update-available: root.update-available;
+                update-checking: root.update-checking;
+                current-version: root.current-version;
+                latest-version: root.latest-version;
 
                 back => { root.go-back(); }
                 cycle-hotkey => { root.cycle-hotkey(); }
@@ -1107,6 +1156,24 @@ export component AppWindow inherits Window {
                 toggle-passwords => { root.toggle-passwords(); }
                 open-excluded => { root.open-excluded(); }
                 ask-clear => { root.active-overlay = "confirm-clear"; }
+                toggle-check-updates => { root.toggle-check-updates(); }
+                check-updates-now => { root.check-updates-now(); }
+                open-update-view => { root.open-update-view(); }
+            }
+
+            // === UPDATE CHANGELOG VIEW ===
+            if root.page == "update": UpdateView {
+                width: 100%;
+                height: 100%;
+                current-version: root.current-version;
+                latest-version: root.latest-version;
+                changelog: root.update-changelog;
+                status-text: root.update-status;
+                downloading: root.update-downloading;
+                back => { root.go-back(); }
+                install-update => { root.install-update(); }
+                skip-update => { root.skip-update(); }
+                open-github => { root.open-release-page(); }
             }
 
             // === EXCLUDED APPS ===
@@ -1209,6 +1276,8 @@ export component AppWindow inherits Window {
                 anchor-y: root.context-y;
                 is-image: root.clips[root.selected-index].kind == "image";
                 is-file: root.clips[root.selected-index].kind == "file";
+                is-url: root.clips[root.selected-index].kind == "url";
+                is-json: root.clips[root.selected-index].is-json;
                 is-pinned: root.clips[root.selected-index].pinned;
                 paste(plain) => {
                     root.active-overlay = "";
@@ -1217,6 +1286,14 @@ export component AppWindow inherits Window {
                 preview => {
                     root.active-overlay = "";
                     root.open-preview(root.selected-index);
+                }
+                open-url => {
+                    root.active-overlay = "";
+                    root.open-item-url(root.selected-index);
+                }
+                transform(k) => {
+                    root.active-overlay = "";
+                    root.transform-clip(root.selected-index, k, true);
                 }
                 copy => {
                     root.active-overlay = "";

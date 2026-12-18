@@ -124,6 +124,11 @@ export component SettingsView inherits VerticalLayout {
     in property <int> excluded-count: 4;
     in property <string> db-summary: "";
     in property <bool> has-unpinned: false;
+    in property <bool> pref-check-updates: true;
+    in property <bool> update-available: false;
+    in property <bool> update-checking: false;
+    in property <string> current-version: "0.1.0";
+    in property <string> latest-version: "";
 
     callback back();
     callback cycle-hotkey();
@@ -138,6 +143,9 @@ export component SettingsView inherits VerticalLayout {
     callback toggle-passwords();
     callback open-excluded();
     callback ask-clear();
+    callback toggle-check-updates();
+    callback check-updates-now();
+    callback open-update-view();
 
     spacing: 0px;
 
@@ -453,6 +461,53 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
+            // Divider
+            Rectangle { height: 10px; }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 10px; }
+
+            // SECTION 4: Updates
+            Text {
+                text: I18n.sec-updates;
+                font-family: Theme.ui-font;
+                font-size: 12px;
+                font-weight: Theme.semibold;
+                color: Theme.muted;
+                height: 24px;
+                vertical-alignment: center;
+            }
+
+            if root.update-available: SettingRow {
+                label: "v" + root.latest-version;
+                subtitle: I18n.update-available-lbl;
+                ControlButton {
+                    y: (parent.height - self.height) / 2;
+                    text: I18n.whats-new;
+                    primary: true;
+                    clicked => { root.open-update-view(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.check-updates-auto;
+                ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: pref-check-updates;
+                    toggled => { root.toggle-check-updates(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.version-label;
+                subtitle: "v" + root.current-version;
+                ControlButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.update-checking ? I18n.checking-updates : I18n.check-now;
+                    enabled: !root.update-checking;
+                    clicked => { root.check-updates-now(); }
+                }
+            }
+
             // Footer hint
             Rectangle { height: 10px; }
             Rectangle { height: 1px; background: Theme.border; }
@@ -631,6 +686,142 @@ export component ShortcutsView inherits VerticalLayout {
             ShortcutRow { label: I18n.uk ? "Меню / дії із записом" : "Menu / item actions"; key1: "F10"; key2: "Shift+F10"; }
             ShortcutRow { label: I18n.uk ? "Налаштування" : "Settings"; key1: "Ctrl+,"; }
             ShortcutRow { label: I18n.uk ? "Очистити запит або вийти" : "Clear search or exit"; key1: "Esc"; }
+        }
+    }
+}
+
+export component UpdateView inherits VerticalLayout {
+    in property <string> current-version: "0.1.0";
+    in property <string> latest-version: "";
+    in property <string> changelog: "";
+    in property <string> status-text: "";
+    in property <bool> downloading: false;
+
+    callback back();
+    callback install-update();
+    callback skip-update();
+    callback open-github();
+
+    spacing: 0px;
+
+    SubHeader {
+        title: I18n.whats-new;
+        back => { root.back(); }
+    }
+
+    // Version badge bar
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            height: 26px;
+            border-radius: 6px;
+            background: Theme.selected;
+            border-width: Theme.hairline;
+            border-color: Theme.selected-border;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: "v" + root.current-version + "  →  v" + root.latest-version;
+                    font-family: Theme.mono-font;
+                    font-size: 13px;
+                    font-weight: Theme.semibold;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        ControlButton {
+            text: "GitHub";
+            icon: @image-url("../../assets/icons/link.svg");
+            has-icon: true;
+            font-size: 12px;
+            clicked => { root.open-github(); }
+        }
+    }
+
+    // Scrollable honest changelog
+    Rectangle {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 12px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-row;
+                border-width: Theme.hairline;
+                border-color: Theme.border;
+                background: Theme.surface-inset;
+                clip: true;
+
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    VerticalLayout {
+                        padding: 16px;
+                        alignment: start;
+                        Text {
+                            text: root.changelog;
+                            font-family: Theme.ui-font;
+                            font-size: 14px;
+                            color: Theme.primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.status-text != "": HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-bottom: 8px;
+        Text {
+            text: root.status-text;
+            font-family: Theme.ui-font;
+            font-size: 12.5px;
+            color: Theme.secondary;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        height: 60px;
+        background: Theme.surface-inset;
+        Rectangle { y: 0px; width: 100%; height: 1px; background: Theme.border; }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+
+            ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: root.downloading ? I18n.downloading-update : I18n.update-now;
+                primary: true;
+                enabled: !root.downloading;
+                clicked => { root.install-update(); }
+            }
+
+            ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.skip-version;
+                enabled: !root.downloading;
+                clicked => { root.skip-update(); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 }

@@ -1,5 +1,5 @@
 export global I18n {
-    in property <bool> uk: true;
+    in property <bool> uk: false;
 
     // Tabs
     out property <string> tab-history: uk ? "Буфер" : "Clipboard";
@@ -96,4 +96,24 @@ export global I18n {
     out property <string> excluded-hint: uk ? "Не зберігати записи, скопійовані з цих програм." : "Do not keep items copied from these apps.";
     out property <string> add: uk ? "Додати" : "Add";
     out property <string> version-hint: uk ? "SparkClip 0.1 · Нативний Rust + Slint · 0% CPU у фоні" : "SparkClip 0.1 · Native Rust + Slint · 0% idle CPU";
+
+    // OCR, Save PNG & Text Transforms
+    out property <string> extract-text: uk ? "Витягти текст" : "Extract text";
+    out property <string> recognizing: uk ? "Розпізнавання…" : "Recognizing…";
+    out property <string> save-png: uk ? "Зберегти PNG" : "Save PNG";
+    out property <string> open-in-browser: uk ? "Відкрити в браузері" : "Open in browser";
+    out property <string> transform-trim: uk ? "Очистити" : "Trim";
+
+    // Updates
+    out property <string> sec-updates: uk ? "Оновлення" : "Updates";
+    out property <string> whats-new: uk ? "Що нового" : "What's new";
+    out property <string> update-available-lbl: uk ? "Доступне оновлення" : "Update available";
+    out property <string> update-now: uk ? "Оновити зараз" : "Update now";
+    out property <string> downloading-update: uk ? "Завантаження та перевірка…" : "Downloading & verifying…";
+    out property <string> skip-version: uk ? "Пропустити версію" : "Skip this version";
+    out property <string> check-updates-auto: uk ? "Перевіряти оновлення автоматично" : "Check for updates automatically";
+    out property <string> version-label: uk ? "Версія" : "Version";
+    out property <string> check-now: uk ? "Перевірити" : "Check now";
+    out property <string> checking-updates: uk ? "Перевірка…" : "Checking…";
+    out property <string> open-github: uk ? "Відкрити на GitHub" : "Open on GitHub";
 }

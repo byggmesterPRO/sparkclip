@@ -184,10 +184,14 @@ export component ItemContextMenuOverlay inherits Rectangle {
     in property <length> anchor-y: 160px;
     in property <bool> is-image: false;
     in property <bool> is-file: false;
+    in property <bool> is-url: false;
+    in property <bool> is-json: false;
     in property <bool> is-pinned: false;
 
     callback paste(bool);
     callback preview();
+    callback open-url();
+    callback transform(string);
     callback copy();
     callback toggle-pin();
     callback delete-item();
@@ -235,6 +239,91 @@ export component ItemContextMenuOverlay inherits Rectangle {
                 label: I18n.preview;
                 shortcut: "Space";
                 clicked => { root.preview(); }
+            }
+            if is-url: MenuRow {
+                icon: @image-url("../../assets/icons/link.svg");
+                label: I18n.open-in-browser;
+                clicked => { root.open-url(); }
+            }
+            if !is-image && !is-file: HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                spacing: 4px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    border-radius: 5px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: tr-ta.pressed ? Theme.pressed : tr-ta.has-hover ? Theme.hover : Theme.control;
+                    Text {
+                        text: I18n.transform-trim;
+                        font-family: Theme.ui-font;
+                        font-size: 11.5px;
+                        color: Theme.secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    tr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.transform("trim"); } }
+                }
+
+                Rectangle {
+                    width: 34px;
+                    height: 26px;
+                    border-radius: 5px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: up-ta.pressed ? Theme.pressed : up-ta.has-hover ? Theme.hover : Theme.control;
+                    Text {
+                        text: "AA";
+                        font-family: Theme.mono-font;
+                        font-size: 11.5px;
+                        color: Theme.secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    up-ta := TouchArea { mouse-cursor: pointer; clicked => { root.transform("upper"); } }
+                }
+
+                Rectangle {
+                    width: 34px;
+                    height: 26px;
+                    border-radius: 5px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.border;
+                    background: lo-ta.pressed ? Theme.pressed : lo-ta.has-hover ? Theme.hover : Theme.control;
+                    Text {
+                        text: "aa";
+                        font-family: Theme.mono-font;
+                        font-size: 11.5px;
+                        color: Theme.secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    lo-ta := TouchArea { mouse-cursor: pointer; clicked => { root.transform("lower"); } }
+                }
+
+                if is-json: Rectangle {
+                    width: 44px;
+                    height: 26px;
+                    border-radius: 5px;
+                    border-width: Theme.hairline;
+                    border-color: Theme.selected-border;
+                    background: js-ta.pressed ? Theme.pressed : js-ta.has-hover ? Theme.selected : Theme.control;
+                    Text {
+                        text: "JSON";
+                        font-family: Theme.mono-font;
+                        font-size: 11px;
+                        font-weight: Theme.semibold;
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    js-ta := TouchArea { mouse-cursor: pointer; clicked => { root.transform("json"); } }
+                }
             }
             Rectangle {
                 height: 9px;

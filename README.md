@@ -1,59 +1,114 @@
+<div align="center">
+
+<img src="assets/sparkclip.ico" alt="SparkClip" width="76" height="76"/>
+
 # SparkClip
 
-Ultra-fast, native Windows 11 clipboard history, pinned snippets, emoji, and symbols/kaomoji manager built with **Rust** and **Slint** — zero Electron, zero WebView2, zero GPU/OpenGL driver overhead.
+**The native clipboard manager Windows 11 should have shipped with.**
+
+Ultra-fast clipboard history, pinned snippets, offline image OCR, smart text transforms, and bilingual emoji picker — built in pure **Rust + Slint** with **8.7 MB idle RAM** and **0.00% idle CPU**.
+
+[![Windows 11 x64](https://img.shields.io/badge/Windows%2011-x64%20Native-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/rostikowb/sparkclip/releases)
+[![Idle RAM](https://img.shields.io/badge/Idle%20RAM-8.7%20MB-79DBC2?style=flat-square)](docs/assets/ram-benchmark.svg)
+[![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.00%25-87C6FF?style=flat-square)](#why-sparkclip)
+[![License: MIT](https://img.shields.io/badge/License-MIT-BAABFF?style=flat-square)](LICENSE)
+
+[**Download Installer (Win11 x64)**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Portable EXE / ZIP**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Keyboard Shortcuts**](#-keyboard-shortcuts)
+
+</div>
+
+---
 
 <p align="center">
-  <img src="docs/screenshots/history.png" alt="SparkClip Clipboard History" width="270" />
-  <img src="docs/screenshots/emoji.png" alt="SparkClip Emoji Picker" width="270" />
-  <img src="docs/screenshots/settings.png" alt="SparkClip Settings" width="270" />
+  <img src="docs/screenshots/history-dark.png" alt="SparkClip Dark Theme" width="265"/>
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/history-light.png" alt="SparkClip Light Theme" width="265"/>
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/emoji-dark.png" alt="SparkClip Bilingual Emoji Picker" width="265"/>
 </p>
 
 ## Why SparkClip?
 
-Windows 11's built-in `Win + V` host (`TextInputHost.exe` + `cbdhsvc`) routinely consumes **450–930 MB RAM** and lags seconds on open. SparkClip replaces it with a single standalone native binary:
+Windows 11's built-in `Win + V` host (`TextInputHost.exe` + `cbdhsvc`) routinely consumes **450–930 MB RAM** and hesitates every time you press the shortcut. Most alternatives pull in **Electron**, **WebView2**, or **Qt** — trading one bloated runtime for another.
 
-| Metric | Windows 11 `Win + V` | **SparkClip** |
-| :--- | :---: | :---: |
-| **Idle Private RAM** | ~450–930 MB | **6.7 MB** (8.9 MB active) |
-| **Idle CPU / GPU** | Background spikes | **0.00% CPU / 0% GPU** |
-| **Runtime Dependencies** | WebView2 / XAML host | **Single 10.8 MB `.exe`** (OS DLLs only) |
-| **Privacy Protection** | Basic | Auto-skips password managers & excluded `.exe` |
-| **Search** | None | Instant fuzzy search + bilingual UK/EN emoji |
+SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win32 hooks, SQLite WAL, and software-rendered Slint — **zero WebView2, zero OpenGL driver overhead, zero telemetry**.
 
-## Features
+<p align="center">
+  <img src="docs/assets/ram-benchmark.svg" alt="Idle Private RAM Comparison Chart" width="760"/>
+</p>
 
-- **Event-driven clipboard monitoring** (`AddClipboardFormatListener`, zero polling) with SHA-256 deduplication and SQLite WAL persistence (`%LOCALAPPDATA%\SparkClip\history.db`).
-- **Rich automatic classification**: plain text, code snippets (Rust, TypeScript, JavaScript, Python, PowerShell, CSS, SQL, JSON, HTML), URLs (split host + path), CSS colors (`#HEX`, `rgb()`, `hsl()` with live circular swatch), images (async PNG + thumbnail cache), and copied files (`CF_HDROP`).
-- **Keyboard-first Fluent 2 UI** (440 × 580 px, Plyn design language):
-  - `Win + V` (replaces built-in `Win + V` without triggering Start Menu), `Alt + V`, `Ctrl + Shift + V`, and `Alt + .` for emoji.
-  - `1–9` / `Alt + 1–9` instant paste into the previous window via focus-preserving `SendInput`.
-  - `Enter` normal paste, `Shift + Enter` paste as plain text, `Ctrl + C` copy with confirmation.
-  - `Space` inline Quick Preview (zoomable images, scrollable code/text, file list) + working-copy inline Editor.
-  - `Ctrl + P` pin/unpin without reordering history, `Delete` with 5-second Undo, `F4` type filter, `F10` / right-click menus, `Ctrl + ,` Settings.
-- **Curated bilingual Emoji & Symbols picker**: Ukrainian + English search, SVG country flags (proper flag rendering on Windows while pasting real Unicode sequences), recent history, and kaomoji.
-- **Privacy Guard**: respects `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`, `Clipboard Viewer Ignore`, custom excluded `.exe` process list, and one-click Pause Recording.
-- **Native Windows 11 integration**: Dark & Light themes, automatic Windows system accent color with contrast adjustment, `DWMWCP_ROUND` rounded corners, Per-Monitor V2 DPI scaling, smart cursor/caret/center/corner positioning, system tray menu, and optional Windows autostart (`--minimized`).
+| Clipboard Manager | Idle Private RAM | Engine | Replaces `Win+V` | Offline Image OCR | Privacy Guard | License |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+| **SparkClip** | **8.7 MB** | **Pure Rust + Slint + Win32** | Yes (no Start flicker) | **Built-in WinRT OCR** | Password + `.exe` filter | MIT |
+| Windows `Win + V` | 450–930 MB | XAML / WebView | Built-in | No | Basic | Proprietary |
+| Ditto | 15–35 MB | C++ / MFC | Via config | No | Yes | GPL |
+| CopyQ | 40–90 MB | C++ / Qt | Via config | Plugin | Partial | GPL |
+| EcoPaste | 90–180 MB | Tauri + WebView2 | Via config | Cloud/plugin | Yes | Apache-2.0 |
 
-## Download & Run
+---
 
-Download the latest `sparkclip.exe` from [GitHub Releases](https://github.com/rostikowb/sparkclip/releases) — no installer or VC++ Redistributable required.
+## Highlights Built for Speed
 
-- Launch `sparkclip.exe` normally to open the popup immediately.
-- Pass `--minimized` (used automatically when **Start with Windows** is enabled) to start silently in the system tray.
+- **Native `Win + V` Replacement (Plus `Alt + V` & `Alt + .`)** — Low-level hook intercepts `Win + V` cleanly without popping the Start Menu, restores focus to your previous app, and pastes with `SendInput` (`Enter`) or strips formatting (`Shift + Enter`).
+- **Offline Windows 11 OCR (`Extract text`)** — Press `Space` on any copied screenshot to extract Ukrainian/English text offline using Windows' native `Media.Ocr` engine with **zero bundled ML weights**, then edit or paste immediately. Save any clip as PNG via `Ctrl + S`.
+- **Smart Auto-Classification & Live Swatches** — Automatically separates plain text, code (`Rust`, `TypeScript`, `Python`, `PowerShell`, `CSS`, `SQL`, `JSON`, `HTML`), URLs (domain + muted path), colors (`#HEX`, `rgb()`, `hsl()` with circular color swatch), screenshots (async PNG thumbnails), and Explorer files (`CF_HDROP`).
+- **1-Click Text Transforms** — Trim/clean whitespace, `UPPERCASE`, `lowercase`, `JSON Pretty-Print`, or open URLs directly from the right-click context menu or Quick Preview.
+- **Bilingual Emoji & Symbols with Crisp SVG Flags** — Search emojis, currencies, typography, math, and kaomoji in English & Ukrainian (`вогонь` or `fire`, `грн` or `uah`). Country flags render as crisp vector SVGs instead of Windows letter pairs while pasting standard Unicode sequences.
+- **Password & Privacy Guard** — Automatically ignores `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`, `Clipboard Viewer Ignore` (`KeePassXC`, `1Password`, `Bitwarden`, etc.), custom excluded `.exe` apps, plus one-click Pause Recording.
+- **Pin Without Shuffling `1–9`** — Pinned clips stay in chronological order inside **Clipboard** so your muscle-memory `1–9` quick-paste numbers never jump around, and get their own dedicated **Pinned** tab.
+- **Silent, Honest Auto-Updates** — Checks GitHub Releases once every 24h with **no intrusive popups**: just a subtle dot on `⚙`, an in-app **What's New** changelog, **Skip this version**, and **SHA-256 verification** before updating.
+
+---
+
+## Quick Install
+
+### Option 1: Windows Installer *(Recommended)*
+Download `SparkClip-Setup-vX.Y.Z.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest):
+- Installs **without admin rights** (`%LOCALAPPDATA%\Programs\SparkClip`).
+- English & Ukrainian installer UI (defaults to English).
+- Choose **Start with Windows** (on by default), Start Menu shortcut, and optional Desktop icon.
+
+### Option 2: Portable Single-EXE
+Download `sparkclip.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest) and run it anywhere. Pass `--minimized` to launch straight into the system tray.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Win + V` / `Alt + V` | Open or close **SparkClip** (customizable) |
+| `Alt + .` | Open directly to **Emoji** picker |
+| `↑` / `↓` / `1–9` / `Alt + 1–9` | Navigate or quick-paste clip `1–9` |
+| `Enter` / `Shift + Enter` | Paste item / Paste as plain text |
+| `Space` | Open inline **Quick Preview** (zoom images, OCR, edit text) |
+| `Ctrl + S` *(in image preview)* | Save image as `.png` |
+| `Ctrl + P` | Pin or unpin selected item |
+| `Ctrl + C` | Copy selected item without closing |
+| `Del` | Delete item (with **5-second Undo**) |
+| `Tab` / `Shift + Tab` | Switch between **Clipboard / Pinned / Emoji / Symbols** |
+| `F4` / `F10` / `Ctrl + ,` / `F1` | Type filter / Actions menu / Settings / Shortcuts |
+| `Esc` | Clear search / Close preview / Hide popup |
+
+---
 
 ## Build from Source
 
-Requires Rust 1.95+ on Windows:
+Requires **Rust 1.95+** on Windows 11 (x64):
 
 ```powershell
+git clone https://github.com/rostikowb/sparkclip.git
+cd sparkclip
 cargo test
 cargo build --release
 ```
 
-The standalone executable is produced at `target/release/sparkclip.exe`.
+The standalone executable (importing Windows system DLLs only) is built at `target/release/sparkclip.exe`.
+
+---
 
 ## Credits & License
 
-- Built with [Slint](https://slint.dev/) (Royalty-Free / GPL-3.0).
-- Country flag SVGs from [flag-icons](https://github.com/lipis/flag-icons) (MIT).
-- SparkClip source code is licensed under the [MIT License](./LICENSE).
+- Built with [**Slint**](https://slint.dev/) UI toolkit.
+- Country flag SVGs from [**flag-icons**](https://github.com/lipis/flag-icons) (MIT).
+- **SparkClip** source code is licensed under the [**MIT License**](./LICENSE).

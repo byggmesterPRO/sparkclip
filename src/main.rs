@@ -3,6 +3,8 @@
 mod config;
 mod search;
 mod storage;
+mod transform;
+mod updater;
 mod win32;
 
 use crate::config::{AccentMode, Config, Language, MaterialMode, ThemeMode, WindowPosition};
@@ -11,8 +13,15 @@ use crate::search::fuzzy::{match_score, normalize};
 use crate::storage::classifier::{parse_css_color, split_url, ClipKind};
 use crate::storage::db::{ClipRecord, Database};
 use crate::storage::images::{dib_to_rgba, load_png_as_dib, save_rgba_image};
+use crate::transform::{apply_transform, is_valid_json, TransformKind};
+use crate::updater::{
+    download_and_launch_update, fetch_latest_release, handle_cli_apply_update, ReleaseInfo,
+    CURRENT_VERSION,
+};
 use crate::win32::clipboard::{read_clipboard, write_dib, write_files, write_text, ClipboardPayload};
+use crate::win32::ocr::recognize_image_file;
 use crate::win32::paste::{capture_foreground_window, paste_into_window};
+use crate::win32::save_dialog::save_png_dialog;
 use crate::win32::service::{acquire_single_instance, start_background_service, ServiceEvent, ServiceHandle};
 use crate::win32::system::{
     open_in_explorer, open_shell_path, read_reduce_motion, read_system_accent,
@@ -79,6 +88,7 @@ struct Controller {
 
     pending_undo: Option<ClipRecord>,
     thumb_cache: HashMap<String, Image>,
+    latest_release: Option<ReleaseInfo>,
 
     notice_timer: Timer,
     focus_timer: Timer,
@@ -113,6 +123,7 @@ impl Controller {
             preview_item: None,
             pending_undo: None,
             thumb_cache: HashMap::new(),
+            latest_release: None,
             notice_timer: Timer::default(),
             focus_timer: Timer::default(),
         }
@@ -195,6 +206,16 @@ impl Controller {
         app.set_pref_limit(self.config.history_limit as i32);
         app.set_pref_days(self.config.retention_days as i32);
         app.set_pref_passwords(self.config.ignore_passwords);
+        app.set_pref_check_updates(self.config.check_updates);
+        app.set_current_version(CURRENT_VERSION.into());
+        if let Some(ref rel) = self.latest_release {
+            app.set_update_available(true);
+            app.set_latest_version(rel.version.clone().into());
+            app.set_update_changelog(rel.changelog.clone().into());
+        } else {
+            app.set_update_available(false);
+            app.set_latest_version(SharedString::default());
+        }
 
         let excl: Vec<SharedString> = self
             .config
@@ -347,6 +368,8 @@ impl Controller {
                 url_path: url_path.into(),
                 meta: meta.into(),
                 pinned: rec.pinned,
+                is_json: matches!(rec.kind, ClipKind::Text | ClipKind::Code)
+                    && is_valid_json(&rec.text_content),
                 swatch_color: swatch,
                 thumbnail,
                 has_thumbnail,
@@ -612,21 +635,7 @@ impl Controller {
         app.invoke_focus_search();
 
         // Start lightweight focus-loss watcher (only active while popup is open -> 0% idle CPU)
-        let our_hwnd = self.hwnd;
-        let weak = app.as_weak();
-        let ctrl_weak = Rc::downgrade(ctrl_rc);
-        self.focus_timer
-            .start(TimerMode::Repeated, Duration::from_millis(120), move || {
-                let fg_now = capture_foreground_window();
-                if fg_now != 0 && fg_now != our_hwnd {
-                    if let (Some(app), Some(rc)) = (weak.upgrade(), ctrl_weak.upgrade()) {
-                        let mut c = rc.borrow_mut();
-                        if c.popup_visible {
-                            c.hide_popup_window(&app);
-                        }
-                    }
-                }
-            });
+        self.start_focus_watcher(app, ctrl_rc);
 
         let _elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         #[cfg(debug_assertions)]
@@ -770,11 +779,33 @@ impl Controller {
             file_dir: rec.file_dir.clone().unwrap_or_default().into(),
             files: ModelRc::new(VecModel::from(files)),
         });
+        app.set_preview_is_json(
+            matches!(rec.kind, ClipKind::Text | ClipKind::Code) && is_valid_json(&rec.text_content),
+        );
+        app.set_ocr_busy(false);
         app.set_preview_image_fit(true);
         app.set_preview_image_zoom(1.0);
         self.preview_item = Some(rec);
         app.set_page("preview".into());
         app.invoke_focus_search();
+    }
+
+    fn start_focus_watcher(&self, app: &AppWindow, ctrl_rc: &Rc<RefCell<Controller>>) {
+        let our_hwnd = self.hwnd;
+        let weak = app.as_weak();
+        let ctrl_weak = Rc::downgrade(ctrl_rc);
+        self.focus_timer
+            .start(TimerMode::Repeated, Duration::from_millis(120), move || {
+                let fg_now = capture_foreground_window();
+                if fg_now != 0 && fg_now != our_hwnd {
+                    if let (Some(app), Some(rc)) = (weak.upgrade(), ctrl_weak.upgrade()) {
+                        let mut c = rc.borrow_mut();
+                        if c.popup_visible {
+                            c.hide_popup_window(&app);
+                        }
+                    }
+                }
+            });
     }
 }
 
@@ -868,18 +899,49 @@ fn format_clip_title(rec: &ClipRecord, lang: Language) -> (String, String) {
         }
         ClipKind::Url => split_url(&rec.text_content),
         ClipKind::Text => {
-            let preview: String = rec
-                .text_content
-                .lines()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .take(2)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let truncated: String = preview.chars().take(160).collect();
-            (truncated, String::new())
+            (format_text_preview(&rec.text_content), String::new())
         }
     }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        return s.to_string();
+    }
+    let slice = &chars[..max_chars.saturating_sub(1)];
+    let cut = slice
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .filter(|&pos| pos >= max_chars / 2)
+        .unwrap_or(slice.len());
+    let mut out: String = slice[..cut].iter().collect();
+    out.push('…');
+    out
+}
+
+fn format_text_preview(raw: &str) -> String {
+    let non_empty: Vec<&str> = raw
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return String::new();
+    }
+    if non_empty.len() == 1 || non_empty[0].chars().count() > 40 {
+        let mut s = truncate_chars(non_empty[0], 74);
+        if non_empty.len() > 1 && !s.ends_with('…') {
+            s.push('…');
+        }
+        return s;
+    }
+    let l1 = truncate_chars(non_empty[0], 38);
+    let mut l2 = truncate_chars(non_empty[1], 38);
+    if non_empty.len() > 2 && !l2.ends_with('…') {
+        l2.push('…');
+    }
+    format!("{l1}\n{l2}")
 }
 
 fn format_clip_meta(rec: &ClipRecord, now: i64, lang: Language) -> String {
@@ -933,6 +995,11 @@ fn extract_hwnd(app: &AppWindow) -> isize {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Handle self-update helper mode before single-instance mutex
+    if let Some(code) = handle_cli_apply_update() {
+        std::process::exit(code);
+    }
+
     // Ensure only a single SparkClip instance runs
     let Some(_instance_guard) = acquire_single_instance() else {
         return Ok(());
@@ -952,6 +1019,12 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let app = AppWindow::new()?;
+
+    // Off-thread mailboxes so background workers never send !Send Rc handles across threads
+    let ocr_mailbox: Arc<Mutex<Option<(Result<String, String>, String)>>> =
+        Arc::new(Mutex::new(None));
+    let update_mailbox: Arc<Mutex<Option<(bool, Result<Option<ReleaseInfo>, String>)>>> =
+        Arc::new(Mutex::new(None));
 
     // Off-thread image encoder so copying 4K screenshots never stalls the listener or UI
     let (img_tx, img_rx) = mpsc::channel::<(Vec<u8>, String)>();
@@ -1134,6 +1207,8 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ctrl = Rc::clone(&ctrl);
         let weak = app.as_weak();
+        let ocr_mailbox_done = Arc::clone(&ocr_mailbox);
+        let update_mailbox_done = Arc::clone(&update_mailbox);
         app.on_section_changed(move |sec| {
             let Some(app) = weak.upgrade() else { return };
             let s = sec.as_str();
@@ -1165,6 +1240,82 @@ fn main() -> Result<(), slint::PlatformError> {
                     ctrl.borrow_mut().open_popup(&app, "history", &ctrl);
                     if app.get_has_unpinned() {
                         app.set_active_overlay("confirm-clear".into());
+                    }
+                    return;
+                }
+                "__ocr_done" => {
+                    app.set_ocr_busy(false);
+                    let payload = ocr_mailbox_done.lock().ok().and_then(|mut g| g.take());
+                    let Some((result, src_app)) = payload else { return };
+                    let mut c = ctrl.borrow_mut();
+                    match result {
+                        Ok(text) => {
+                            let _ = write_text(&text);
+                            if let Ok(d) = c.db.lock() {
+                                let _ = d.insert_text(&text, &src_app);
+                            }
+                            c.reload_from_db();
+                            app.set_editor_text(text.into());
+                            app.set_page("editor".into());
+                            let msg = c
+                                .t("Текст розпізнано й скопійовано", "Text recognized and copied")
+                                .to_string();
+                            c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+                        }
+                        Err(err) => {
+                            let msg = if err == "no_text" {
+                                c.t("На зображенні не знайдено тексту", "No text found in image")
+                                    .to_string()
+                            } else if err == "no_language_pack" {
+                                c.t("Не знайдено мовних пакетів OCR у Windows", "No Windows OCR language pack installed")
+                                    .to_string()
+                            } else {
+                                c.t("Помилка розпізнавання тексту", "OCR recognition failed")
+                                    .to_string()
+                            };
+                            c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                        }
+                    }
+                    return;
+                }
+                "__update_done" => {
+                    app.set_update_checking(false);
+                    let payload = update_mailbox_done.lock().ok().and_then(|mut g| g.take());
+                    let Some((manual, res)) = payload else { return };
+                    let mut c = ctrl.borrow_mut();
+                    c.config.last_update_check = Database::now_secs();
+                    let _ = c.config.save();
+
+                    match res {
+                        Ok(Some(rel)) => {
+                            if !manual && rel.version == c.config.skipped_version {
+                                return;
+                            }
+                            c.latest_release = Some(rel);
+                            c.sync_settings_props(&app);
+                            if manual {
+                                app.set_update_status(SharedString::default());
+                                app.set_page("update".into());
+                            }
+                        }
+                        Ok(None) => {
+                            if manual {
+                                c.latest_release = None;
+                                c.sync_settings_props(&app);
+                                let msg = c
+                                    .t("У вас остання версія", "You're up to date")
+                                    .to_string();
+                                c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+                            }
+                        }
+                        Err(_) => {
+                            if manual {
+                                let msg = c
+                                    .t("Не вдалося перевірити оновлення", "Could not check for updates")
+                                    .to_string();
+                                c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                            }
+                        }
                     }
                     return;
                 }
@@ -1721,7 +1872,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let cur = app.get_page().to_string();
             match cur.as_str() {
                 "editor" => app.set_page("preview".into()),
-                "excluded" => {
+                "excluded" | "update" => {
                     ctrl.borrow().sync_settings_props(&app);
                     app.set_page("settings".into());
                 }
@@ -1975,8 +2126,288 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // === OFFLINE WINDOWS OCR ("Extract text") ===
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        let ocr_box = Arc::clone(&ocr_mailbox);
+        app.on_run_ocr(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let (img_path, src_app) = {
+                let c = ctrl.borrow();
+                let Some(ref rec) = c.preview_item else { return };
+                let Some(ref p) = rec.image_path else { return };
+                (std::path::PathBuf::from(p), rec.source_app.clone())
+            };
+            app.set_ocr_busy(true);
+            let weak_done = app.as_weak();
+            let mailbox = Arc::clone(&ocr_box);
+
+            std::thread::spawn(move || {
+                let result = recognize_image_file(&img_path);
+                if let Ok(mut g) = mailbox.lock() {
+                    *g = Some((result, src_app));
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak_done.upgrade() {
+                        app.invoke_section_changed("__ocr_done".into());
+                    }
+                });
+            });
+        });
+    }
+
+    // === SAVE IMAGE AS PNG (Ctrl+S or button) ===
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_save_image(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let (hwnd, path_opt) = {
+                let c = ctrl.borrow();
+                (
+                    c.hwnd,
+                    c.preview_item
+                        .as_ref()
+                        .and_then(|r| r.image_path.clone())
+                        .map(std::path::PathBuf::from),
+                )
+            };
+            let Some(src_path) = path_opt else { return };
+            // Pause focus watcher so native Save File modal dialog does not dismiss SparkClip
+            ctrl.borrow().focus_timer.stop();
+            let res = save_png_dialog(hwnd, &src_path);
+            {
+                let mut c = ctrl.borrow_mut();
+                if c.popup_visible {
+                    c.start_focus_watcher(&app, &ctrl);
+                }
+                match res {
+                    Ok(Some(_dest)) => {
+                        let msg = c.t("Зображення збережено", "Image saved").to_string();
+                        c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        let msg = c
+                            .t("Не вдалося зберегти PNG", "Failed to save PNG")
+                            .to_string();
+                        c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                    }
+                }
+            }
+        });
+    }
+
+    // === OPEN URL IN DEFAULT BROWSER ===
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_item_url(move |idx| {
+            let Some(app) = weak.upgrade() else { return };
+            let url_opt = {
+                let c = ctrl.borrow();
+                if idx < 0 {
+                    c.preview_item.as_ref().map(|r| r.text_content.clone())
+                } else {
+                    c.shown_clips
+                        .get(idx as usize)
+                        .map(|r| r.text_content.clone())
+                }
+            };
+            if let Some(url) = url_opt {
+                ctrl.borrow_mut().hide_popup_window(&app);
+                open_shell_path(url.trim());
+            }
+        });
+    }
+
+    // === QUICK TEXT TRANSFORMS ===
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_transform_clip(move |idx, kind_s, paste_directly| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(kind) = TransformKind::from_str(kind_s.as_str()) else { return };
+            let src_opt = {
+                let c = ctrl.borrow();
+                if idx < 0 {
+                    c.preview_item.as_ref().map(|r| r.text_content.clone())
+                } else {
+                    c.shown_clips
+                        .get(idx as usize)
+                        .map(|r| r.text_content.clone())
+                }
+            };
+            let Some(src_text) = src_opt else { return };
+            let Some(transformed) = apply_transform(&src_text, kind) else { return };
+
+            if paste_directly {
+                ctrl.borrow_mut().paste_text_and_hide(&app, &transformed);
+            } else {
+                let _ = write_text(&transformed);
+                app.set_editor_text(transformed.into());
+                app.set_page("editor".into());
+                let mut c = ctrl.borrow_mut();
+                let msg = c
+                    .t("Перетворено й скопійовано", "Transformed and copied")
+                    .to_string();
+                c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+            }
+        });
+    }
+
+    // === SILENT AUTO-UPDATER ===
+    let spawn_update_check = {
+        let weak = app.as_weak();
+        let mailbox_src = Arc::clone(&update_mailbox);
+        move |manual: bool| {
+            if manual {
+                if let Some(app) = weak.upgrade() {
+                    app.set_update_checking(true);
+                }
+            }
+            let weak_cb = weak.clone();
+            let mailbox = Arc::clone(&mailbox_src);
+            std::thread::spawn(move || {
+                let res = fetch_latest_release();
+                if let Ok(mut g) = mailbox.lock() {
+                    *g = Some((manual, res));
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak_cb.upgrade() {
+                        app.invoke_section_changed("__update_done".into());
+                    }
+                });
+            });
+        }
+    };
+
+    // Delayed silent check (15s after launch, at most once per 24h)
+    let _startup_update_timer = Timer::default();
+    {
+        let ctrl_u = Rc::clone(&ctrl);
+        let weak_u = app.as_weak();
+        let do_check = spawn_update_check.clone();
+        _startup_update_timer.start(TimerMode::SingleShot, Duration::from_secs(15), move || {
+            let _ = weak_u;
+            let should = {
+                let c = ctrl_u.borrow();
+                let now = Database::now_secs();
+                c.config.check_updates && (now - c.config.last_update_check >= 86_400)
+            };
+            if should {
+                do_check(false);
+            }
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_toggle_check_updates(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.check_updates = !c.config.check_updates;
+            let _ = c.config.save();
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let do_check = spawn_update_check.clone();
+        app.on_check_updates_now(move || {
+            do_check(true);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_update_view(move || {
+            let Some(app) = weak.upgrade() else { return };
+            ctrl.borrow().sync_settings_props(&app);
+            app.set_update_status(SharedString::default());
+            app.set_page("update".into());
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_skip_update(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if let Some(rel) = c.latest_release.take() {
+                c.config.skipped_version = rel.version;
+                let _ = c.config.save();
+            }
+            c.sync_settings_props(&app);
+            app.set_page("settings".into());
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        app.on_open_release_page(move || {
+            if let Some(ref rel) = ctrl.borrow().latest_release {
+                open_shell_path(&rel.html_url);
+            }
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_install_update(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(rel) = ctrl.borrow().latest_release.clone() else { return };
+            app.set_update_downloading(true);
+            let downloading_msg = ctrl
+                .borrow()
+                .t(
+                    "Завантаження та перевірка SHA-256…",
+                    "Downloading & verifying SHA-256…",
+                )
+                .to_string();
+            app.set_update_status(downloading_msg.into());
+
+            let weak_cb = app.as_weak();
+            std::thread::spawn(move || {
+                let res = download_and_launch_update(&rel);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak_cb.upgrade() {
+                        match res {
+                            Ok(()) => {
+                                let _ = slint::quit_event_loop();
+                            }
+                            Err(err) => {
+                                app.set_update_downloading(false);
+                                app.set_update_status(err.into());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     // Run until explicit Tray -> Quit (never exits when popup is hidden!)
     let res = slint::run_event_loop_until_quit();
     ctrl_for_ev.borrow().service.shutdown();
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_preview_stays_within_two_lines_and_never_overflows() {
+        let long = "Знайшов декілька багів, це чомусь внизу а не зліва. А це ще що? Завантаження просто слово? Ні скелета ні оптимізацій так на всіх табах. Тут взагалі якийсь текст дуже довгий без переносу рядків.";
+        let preview = format_text_preview(long);
+        assert_eq!(preview.lines().count(), 1);
+        assert!(preview.chars().count() <= 75);
+        assert!(preview.ends_with('…'));
+
+        let multi = "Перший короткий рядок\nДругий рядок теж є\nТретій рядок зайвий\nЧетвертий рядок";
+        let multi_prev = format_text_preview(multi);
+        assert_eq!(multi_prev.lines().count(), 2);
+        assert!(multi_prev.ends_with('…'));
+    }
 }

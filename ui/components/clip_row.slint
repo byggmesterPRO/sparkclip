@@ -17,6 +17,7 @@ export component ClipRow inherits Rectangle {
     border-radius: Theme.radius-row;
     border-width: selected ? Theme.hairline : 0px;
     border-color: Theme.selected-border;
+    clip: true;
 
     property <bool> row-hovered: pointer-active && (row-ta.has-hover || pin-btn.hovered || plain-btn.hovered || del-btn.hovered);
 
@@ -117,6 +118,7 @@ export component ClipRow inherits Rectangle {
         // Content column (Title + Facts)
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             alignment: center;
             spacing: 4px;
 
@@ -142,16 +144,20 @@ export component ClipRow inherits Rectangle {
                 }
             }
 
-            // Text row supports up to 2 lines
-            if item.kind == "text": Text {
-                text: item.title;
-                font-family: Theme.ui-font;
-                font-size: Theme.body;
-                font-weight: Theme.medium;
-                color: Theme.primary;
-                wrap: word-wrap;
-                overflow: elide;
-                max-height: 42px;
+            // Text row supports up to 2 lines cleanly without overflowing into adjacent rows
+            if item.kind == "text": Rectangle {
+                height: min(42px, text-title.preferred-height);
+                clip: true;
+                text-title := Text {
+                    width: parent.width;
+                    text: item.title;
+                    font-family: Theme.ui-font;
+                    font-size: Theme.body;
+                    font-weight: Theme.medium;
+                    color: Theme.primary;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
             }
 
             // Code & Color rows use monospace

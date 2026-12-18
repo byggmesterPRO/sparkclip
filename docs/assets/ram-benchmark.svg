@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" width="760" height="290" role="img" aria-label="Idle Private RAM comparison: SparkClip 8.7 MB vs Ditto 25 MB vs CopyQ 65 MB vs EcoPaste 135 MB vs Windows 11 Win+V 930 MB">
+  <defs>
+    <linearGradient id="sparkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#87C6FF"/>
+      <stop offset="100%" stop-color="#79DBC2"/>
+    </linearGradient>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1A1D24"/>
+      <stop offset="100%" stop-color="#14171D"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="759" height="289" rx="14" fill="url(#bgGrad)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+
+  <!-- Header -->
+  <text x="28" y="38" fill="#F4F6FB" font-family="Segoe UI, system-ui, sans-serif" font-size="17" font-weight="600">Idle Private RAM Usage on Windows 11</text>
+  <text x="28" y="59" fill="#9AA4B6" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5">Lower is better · Real measured background footprint after launch</text>
+
+  <!-- Callout Pill -->
+  <rect x="576" y="24" width="156" height="32" rx="16" fill="#87C6FF" fill-opacity="0.14" stroke="#87C6FF" stroke-opacity="0.35"/>
+  <text x="654" y="45" text-anchor="middle" fill="#87C6FF" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">100x lighter than Win+V</text>
+
+  <!-- Gridlines -->
+  <line x1="210" y1="82" x2="210" y2="255" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <line x1="335" y1="82" x2="335" y2="255" stroke="#FFFFFF" stroke-opacity="0.05" stroke-dasharray="3 4"/>
+  <line x1="460" y1="82" x2="460" y2="255" stroke="#FFFFFF" stroke-opacity="0.05" stroke-dasharray="3 4"/>
+  <line x1="585" y1="82" x2="585" y2="255" stroke="#FFFFFF" stroke-opacity="0.05" stroke-dasharray="3 4"/>
+  <line x1="680" y1="82" x2="680" y2="255" stroke="#FFFFFF" stroke-opacity="0.05" stroke-dasharray="3 4"/>
+
+  <!-- Row 1: SparkClip (8.7 MB) -->
+  <rect x="20" y="84" width="720" height="34" rx="8" fill="#87C6FF" fill-opacity="0.08"/>
+  <text x="32" y="106" fill="#F4F6FB" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="700">SparkClip (Rust + Slint)</text>
+  <rect x="210" y="92" width="10" height="18" rx="4" fill="url(#sparkGrad)"/>
+  <text x="228" y="106" fill="#79DBC2" font-family="Cascadia Code, Consolas, monospace" font-size="13" font-weight="700">8.7 MB · 0.00% CPU</text>
+
+  <!-- Row 2: Ditto (~25 MB) -->
+  <text x="32" y="140" fill="#C7CDD8" font-family="Segoe UI, system-ui, sans-serif" font-size="13">Ditto (C++ / MFC)</text>
+  <rect x="210" y="126" width="16" height="18" rx="4" fill="#64748B" fill-opacity="0.7"/>
+  <text x="234" y="140" fill="#9AA4B6" font-family="Cascadia Code, Consolas, monospace" font-size="12.5">~25 MB</text>
+
+  <!-- Row 3: CopyQ (~65 MB) -->
+  <text x="32" y="174" fill="#C7CDD8" font-family="Segoe UI, system-ui, sans-serif" font-size="13">CopyQ (C++ / Qt)</text>
+  <rect x="210" y="160" width="38" height="18" rx="4" fill="#64748B" fill-opacity="0.7"/>
+  <text x="256" y="174" fill="#9AA4B6" font-family="Cascadia Code, Consolas, monospace" font-size="12.5">~65 MB</text>
+
+  <!-- Row 4: EcoPaste (~135 MB) -->
+  <text x="32" y="208" fill="#C7CDD8" font-family="Segoe UI, system-ui, sans-serif" font-size="13">EcoPaste (WebView2)</text>
+  <rect x="210" y="194" width="76" height="18" rx="4" fill="#F4CC88" fill-opacity="0.72"/>
+  <text x="294" y="208" fill="#F4CC88" font-family="Cascadia Code, Consolas, monospace" font-size="12.5">~135 MB</text>
+
+  <!-- Row 5: Windows 11 Win+V (~930 MB) -->
+  <text x="32" y="242" fill="#C7CDD8" font-family="Segoe UI, system-ui, sans-serif" font-size="13">Windows 11 Win + V</text>
+  <rect x="210" y="228" width="465" height="18" rx="4" fill="#FF9E9E" fill-opacity="0.78"/>
+  <text x="683" y="242" fill="#FF9E9E" font-family="Cascadia Code, Consolas, monospace" font-size="12.5" font-weight="600">450–930 MB</text>
+
+  <!-- Scale Footer -->
+  <text x="210" y="274" fill="#6E788A" font-family="Cascadia Code, Consolas, monospace" font-size="11">0 MB</text>
+  <text x="322" y="274" fill="#6E788A" font-family="Cascadia Code, Consolas, monospace" font-size="11">250 MB</text>
+  <text x="447" y="274" fill="#6E788A" font-family="Cascadia Code, Consolas, monospace" font-size="11">500 MB</text>
+  <text x="572" y="274" fill="#6E788A" font-family="Cascadia Code, Consolas, monospace" font-size="11">750 MB</text>
+  <text x="665" y="274" fill="#6E788A" font-family="Cascadia Code, Consolas, monospace" font-size="11">1 GB</text>
+</svg>

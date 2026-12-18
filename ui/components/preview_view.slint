@@ -59,6 +59,8 @@ export component PreviewView inherits VerticalLayout {
     in property <PreviewData> item;
     in-out property <float> image-zoom: 1.0;
     in-out property <bool> image-fit-mode: true;
+    in property <bool> ocr-busy: false;
+    in property <bool> is-json: false;
 
     callback back();
     callback paste(bool);
@@ -66,6 +68,10 @@ export component PreviewView inherits VerticalLayout {
     callback toggle-pin();
     callback open-editor();
     callback open-external();
+    callback run-ocr();
+    callback save-image();
+    callback open-url();
+    callback transform(string);
 
     spacing: 0px;
 
@@ -366,6 +372,67 @@ export component PreviewView inherits VerticalLayout {
         }
     }
 
+    // Text / Code / URL quick transforms strip
+    if item.kind == "text" || item.kind == "code": HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 10px;
+        spacing: 6px;
+
+        Rectangle {
+            height: 26px;
+            border-radius: 5px;
+            border-width: Theme.hairline;
+            border-color: Theme.border;
+            background: p-tr.pressed ? Theme.pressed : p-tr.has-hover ? Theme.hover : Theme.control;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                Text { text: I18n.transform-trim; font-family: Theme.ui-font; font-size: 12px; color: Theme.secondary; vertical-alignment: center; }
+            }
+            p-tr := TouchArea { mouse-cursor: pointer; clicked => { root.transform("trim"); } }
+        }
+        Rectangle {
+            height: 26px;
+            border-radius: 5px;
+            border-width: Theme.hairline;
+            border-color: Theme.border;
+            background: p-up.pressed ? Theme.pressed : p-up.has-hover ? Theme.hover : Theme.control;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                Text { text: "UPPER"; font-family: Theme.mono-font; font-size: 11.5px; color: Theme.secondary; vertical-alignment: center; }
+            }
+            p-up := TouchArea { mouse-cursor: pointer; clicked => { root.transform("upper"); } }
+        }
+        Rectangle {
+            height: 26px;
+            border-radius: 5px;
+            border-width: Theme.hairline;
+            border-color: Theme.border;
+            background: p-lo.pressed ? Theme.pressed : p-lo.has-hover ? Theme.hover : Theme.control;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                Text { text: "lower"; font-family: Theme.mono-font; font-size: 11.5px; color: Theme.secondary; vertical-alignment: center; }
+            }
+            p-lo := TouchArea { mouse-cursor: pointer; clicked => { root.transform("lower"); } }
+        }
+        if root.is-json: Rectangle {
+            height: 26px;
+            border-radius: 5px;
+            border-width: Theme.hairline;
+            border-color: Theme.selected-border;
+            background: p-js.pressed ? Theme.pressed : p-js.has-hover ? Theme.selected : Theme.control;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                Text { text: "JSON Pretty"; font-family: Theme.mono-font; font-size: 11.5px; color: Theme.accent; vertical-alignment: center; }
+            }
+            p-js := TouchArea { mouse-cursor: pointer; clicked => { root.transform("json"); } }
+        }
+    }
+
     // Bottom action bar (60px)
     Rectangle {
         height: 60px;
@@ -392,13 +459,36 @@ export component PreviewView inherits VerticalLayout {
                 clicked => { root.paste(false); }
             }
 
-            if item.kind != "image": ControlButton {
+            if item.kind != "image" && item.kind != "url": ControlButton {
                 y: (parent.height - self.height) / 2;
                 text: I18n.as-text;
                 clicked => { root.paste(true); }
             }
 
+            if item.kind == "url": ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: I18n.open-in-browser;
+                icon: @image-url("../../assets/icons/link.svg");
+                has-icon: true;
+                clicked => { root.open-url(); }
+            }
+
+            if item.kind == "image": ControlButton {
+                y: (parent.height - self.height) / 2;
+                text: root.ocr-busy ? I18n.recognizing : I18n.extract-text;
+                icon: @image-url("../../assets/icons/type.svg");
+                has-icon: true;
+                enabled: !root.ocr-busy;
+                clicked => { root.run-ocr(); }
+            }
+
             Rectangle { horizontal-stretch: 1; }
+
+            if item.kind == "image": IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../../assets/icons/file.svg");
+                clicked => { root.save-image(); }
+            }
 
             IconButton {
                 y: (parent.height - self.height) / 2;

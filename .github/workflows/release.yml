@@ -28,24 +28,51 @@ jobs:
         run: |
           cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Package release artifacts
+      - name: Stage portable & installer inputs
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/sparkclip.exe" "dist/sparkclip.exe"
           Copy-Item "LICENSE" "dist/LICENSE"
           Copy-Item "README.md" "dist/README.md"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=$ver" "installer/sparkclip.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable zip & compute SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
           Compress-Archive -Path "dist/sparkclip.exe","dist/LICENSE","dist/README.md" -DestinationPath "dist/sparkclip-$tag-windows-x64.zip" -Force
-          $h1 = (Get-FileHash "dist/sparkclip.exe" -Algorithm SHA256).Hash.ToLower()
-          $h2 = (Get-FileHash "dist/sparkclip-$tag-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$h1  sparkclip.exe`n$h2  sparkclip-$tag-windows-x64.zip" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
+          $setup = "SparkClip-Setup-v$ver.exe"
+          $zip = "sparkclip-$tag-windows-x64.zip"
+          $lines = @(
+            "$((Get-FileHash "dist/$setup" -Algorithm SHA256).Hash.ToLower())  $setup",
+            "$((Get-FileHash "dist/sparkclip.exe" -Algorithm SHA256).Hash.ToLower())  sparkclip.exe",
+            "$((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower())  $zip"
+          )
+          $lines -join "`n" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
+            dist/SparkClip-Setup-v*.exe
             dist/sparkclip.exe
             dist/sparkclip-${{ github.ref_name }}-windows-x64.zip
             dist/SHA256SUMS.txt

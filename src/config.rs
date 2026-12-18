@@ -146,12 +146,15 @@ pub struct Config {
     pub excluded_apps: Vec<String>,
     pub recent_emoji: Vec<String>,
     pub recent_symbols: Vec<String>,
+    pub check_updates: bool,
+    pub skipped_version: String,
+    pub last_update_check: i64,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            lang: Language::Uk,
+            lang: Language::En,
             theme: ThemeMode::System,
             material: MaterialMode::Mica,
             accent: AccentMode::Auto,
@@ -178,6 +181,9 @@ impl Default for Config {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            check_updates: true,
+            skipped_version: String::new(),
+            last_update_check: 0,
         }
     }
 }

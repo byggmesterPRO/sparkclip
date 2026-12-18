@@ -1,0 +1,121 @@
+; SparkClip Windows 11 Installer (Inno Setup 6)
+; Compiles cleanly on GitHub Actions windows-latest (`iscc /DAppVersion=0.1.0 installer/sparkclip.iss`).
+
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+
+#define AppName "SparkClip"
+#define AppPublisher "SparkClip Contributors"
+#define AppURL "https://github.com/rostikowb/sparkclip"
+#define AppExeName "sparkclip.exe"
+
+[Setup]
+AppId={{8D6B4F7A-9C1E-42B1-9F60-4C6B7E52A8D1}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppURL}
+AppSupportURL={#AppURL}/issues
+AppUpdatesURL={#AppURL}/releases
+DefaultDirName={localappdata}\Programs\SparkClip
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+LicenseFile=..\LICENSE
+OutputDir=..\dist
+OutputBaseFilename=SparkClip-Setup-v{#AppVersion}
+SetupIconFile=..\assets\sparkclip.ico
+UninstallDisplayIcon={app}\{#AppExeName}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=force
+RestartApplications=yes
+ShowLanguageDialog=auto
+
+[Languages]
+; English MUST be first so it is the default installer language
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
+
+[CustomMessages]
+english.AutoStart=Start SparkClip automatically with Windows (recommended)
+ukrainian.AutoStart=Запускати SparkClip разом із Windows (рекомендовано)
+english.StartMenuIcon=Create a Start Menu shortcut
+ukrainian.StartMenuIcon=Створити ярлик у меню «Пуск»
+english.DesktopIcon=Create a Desktop shortcut
+ukrainian.DesktopIcon=Створити ярлик на робочому столі
+english.LaunchAfter=Launch SparkClip now
+ukrainian.LaunchAfter=Запустити SparkClip зараз
+english.DeleteUserData=Do you also want to remove your saved clipboard history and settings?
+ukrainian.DeleteUserData=Видалити також збережену історію буфера та налаштування?
+
+[Tasks]
+Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "startmenu"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\dist\sparkclip.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: startmenu
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SparkClip"; ValueData: """{app}\{#AppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchAfter}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  CfgDir, CfgFile, LangCode, StartupVal, TomlText: string;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    CfgDir := ExpandConstant('{userappdata}\SparkClip');
+    CfgFile := CfgDir + '\config.toml';
+    if not FileExists(CfgFile) then
+    begin
+      ForceDirectories(CfgDir);
+      if ActiveLanguage = 'ukrainian' then
+        LangCode := 'uk'
+      else
+        LangCode := 'en';
+      if WizardIsTaskSelected('autostart') then
+        StartupVal := 'true'
+      else
+        StartupVal := 'false';
+      TomlText :=
+        'lang = "' + LangCode + '"' + #13#10 +
+        'startup = ' + StartupVal + #13#10;
+      SaveStringToFile(CfgFile, TomlText, False);
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Msg: string;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if not UninstallSilent then
+    begin
+      Msg := CustomMessage('DeleteUserData');
+      if MsgBox(Msg, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      begin
+        DelTree(ExpandConstant('{localappdata}\SparkClip'), True, True, True);
+        DelTree(ExpandConstant('{userappdata}\SparkClip'), True, True, True);
+      end;
+    end;
+  end;
+end;
