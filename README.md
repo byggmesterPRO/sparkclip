@@ -13,7 +13,7 @@ Ultra-fast clipboard history, pinned snippets, offline image OCR, smart text tra
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.00%25-87C6FF?style=flat-square)](#why-sparkclip)
 [![License: MIT](https://img.shields.io/badge/License-MIT-BAABFF?style=flat-square)](LICENSE)
 
-[**Download Installer (Win11 x64)**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Portable EXE / ZIP**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Keyboard Shortcuts**](#-keyboard-shortcuts)
+[**Download Installer (Win11 x64)**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Portable EXE / ZIP**](https://github.com/rostikowb/sparkclip/releases/latest) · [**Changelog**](CHANGELOG.md) · [**Keyboard Shortcuts**](#keyboard-shortcuts)
 
 </div>
 
