@@ -38,6 +38,11 @@ jobs:
           Copy-Item "LICENSE" "dist/LICENSE"
           Copy-Item "README.md" "dist/README.md"
 
+      - name: Run 1000-item release benchmark
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/bench-release.ps1 -ExePath dist/sparkclip.exe -MarkdownOut dist/BENCHMARK.md
+
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
@@ -78,10 +83,31 @@ jobs:
             dist/sparkclip-${{ github.ref_name }}-windows-x64.zip
             dist/SHA256SUMS.txt
 
+      - name: Compose release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $changelog = Get-Content -Raw -Encoding UTF8 "CHANGELOG.md"
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=\r?\n## \[|\z)"
+          if ($changelog -match $pattern) {
+            $notes = $Matches[1].Trim()
+          } else {
+            $notes = "Release $tag"
+          }
+          $bench = Get-Content -Raw -Encoding UTF8 "dist/BENCHMARK.md"
+          $footer = @(
+            '### Verification & Checksums',
+            'All binaries and the installer are built directly from this repository on GitHub-hosted `windows-latest` runners and include cryptographic **SLSA Build Provenance Attestations** + `SHA256SUMS.txt`.'
+          ) -join "`n"
+          $body = @($notes, "---", $bench.Trim(), "---", $footer) -join "`n`n"
+          Set-Content -Path "dist/RELEASE_NOTES.md" -Value $body -Encoding UTF8
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             dist/SparkClip-Setup-v*.exe
             dist/sparkclip.exe

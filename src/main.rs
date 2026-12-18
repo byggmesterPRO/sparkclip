@@ -11,7 +11,7 @@ use crate::config::{AccentMode, Config, Language, MaterialMode, ThemeMode, Windo
 use crate::search::catalog::{find_glyph, GlyphGroup, GlyphItem, EMOJI_GROUPS, SYMBOL_GROUPS};
 use crate::search::fuzzy::{match_score, normalize};
 use crate::storage::classifier::{parse_css_color, split_url, ClipKind};
-use crate::storage::db::{ClipRecord, Database};
+use crate::storage::db::{ClipRecord, ClipSummary, Database};
 use crate::storage::images::{dib_to_rgba, load_png_as_dib, save_rgba_image};
 use crate::transform::{apply_transform, is_valid_json, TransformKind};
 use crate::updater::{
@@ -22,20 +22,25 @@ use crate::win32::clipboard::{read_clipboard, write_dib, write_files, write_text
 use crate::win32::ocr::recognize_image_file;
 use crate::win32::paste::{capture_foreground_window, paste_into_window};
 use crate::win32::save_dialog::save_png_dialog;
-use crate::win32::service::{acquire_single_instance, start_background_service, ServiceEvent, ServiceHandle};
+use crate::win32::service::{
+    acquire_single_instance, acquire_single_instance_with_wait, request_existing_instance_quit,
+    start_background_service, ServiceEvent, ServiceHandle,
+};
 use crate::win32::system::{
-    is_autostart_enabled, is_windows_clipboard_history_disabled, open_in_explorer,
-    open_shell_path, read_reduce_motion, read_system_accent, read_system_dark_mode, set_autostart,
+    install_elevated_task, is_autostart_enabled, is_elevated_task_enabled,
+    is_registry_autostart_enabled, is_running_elevated, is_windows_clipboard_history_disabled,
+    launch_elevated_self, open_in_explorer, open_shell_path, read_reduce_motion,
+    read_system_accent, read_system_dark_mode, remove_elevated_task, set_autostart,
     set_windows_clipboard_history_disabled,
 };
+use crate::win32::dcomp_backend;
 use crate::win32::window::{
     apply_dwm_appearance, configure_popup_window, hide_popup, position_and_show_popup,
 };
 
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
@@ -70,6 +75,64 @@ struct PickerEntry {
     is_kaomoji_row: bool,
 }
 
+struct LruThumbCache {
+    order: VecDeque<String>,
+    map: HashMap<String, Image>,
+    cap: usize,
+}
+
+impl LruThumbCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            order: VecDeque::with_capacity(cap),
+            map: HashMap::with_capacity(cap),
+            cap: cap.max(1),
+        }
+    }
+
+    fn get_or_load(&mut self, path: &str) -> Option<Image> {
+        if let Some(img) = self.map.get(path).cloned() {
+            if let Some(pos) = self.order.iter().position(|k| k == path) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(path.to_string());
+            return Some(img);
+        }
+        let img = Image::load_from_path(Path::new(path)).ok()?;
+        if self.map.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+        let key = path.to_string();
+        self.order.push_back(key.clone());
+        self.map.insert(key, img.clone());
+        Some(img)
+    }
+
+    fn trim_to(&mut self, max_keep: usize) {
+        while self.map.len() > max_keep {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&oldest);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.map.clear();
+    }
+}
+
+fn summary_row_height(rec: &ClipSummary) -> f32 {
+    match rec.kind {
+        ClipKind::Text => 84.0,
+        ClipKind::Image => 80.0,
+        _ => 64.0,
+    }
+}
+
 struct Controller {
     config: Config,
     db: Arc<Mutex<Database>>,
@@ -81,18 +144,23 @@ struct Controller {
 
     section: String,
     views: HashMap<String, SectionState>,
-    all_records: Vec<ClipRecord>,
-    shown_clips: Vec<ClipRecord>,
+    all_records: Vec<ClipSummary>,
+    shown_clips: Vec<ClipSummary>,
+    clip_y_offsets: Vec<f32>,
+    clips_total_h: f32,
+    virt_start: usize,
+    virt_end: usize,
     shown_glyphs: Vec<PickerEntry>,
     picker_group_offsets: Vec<f32>,
     preview_item: Option<ClipRecord>,
 
     pending_undo: Option<ClipRecord>,
-    thumb_cache: HashMap<String, Image>,
+    thumb_cache: LruThumbCache,
     latest_release: Option<ReleaseInfo>,
 
     notice_timer: Timer,
     focus_timer: Timer,
+    trim_timer: Timer,
 }
 
 impl Controller {
@@ -104,7 +172,7 @@ impl Controller {
         let all_records = db
             .lock()
             .ok()
-            .and_then(|d| d.list_all().ok())
+            .and_then(|d| d.list_summaries().ok())
             .unwrap_or_default();
 
         Self {
@@ -119,14 +187,19 @@ impl Controller {
             views,
             all_records,
             shown_clips: Vec::new(),
+            clip_y_offsets: Vec::new(),
+            clips_total_h: 0.0,
+            virt_start: 0,
+            virt_end: 0,
             shown_glyphs: Vec::new(),
             picker_group_offsets: Vec::new(),
             preview_item: None,
             pending_undo: None,
-            thumb_cache: HashMap::new(),
+            thumb_cache: LruThumbCache::new(64),
             latest_release: None,
             notice_timer: Timer::default(),
             focus_timer: Timer::default(),
+            trim_timer: Timer::default(),
         }
     }
 
@@ -201,6 +274,7 @@ impl Controller {
         app.set_pref_position(self.config.position.as_str().into());
         app.set_pref_lang(self.config.lang.as_str().into());
         app.set_pref_startup(self.config.startup);
+        app.set_pref_elevated_mode(self.config.elevated_mode);
         app.set_pref_disable_win_clip(self.config.disable_win_clipboard);
         app.set_pref_theme(self.config.theme.as_str().into());
         app.set_pref_material(self.config.material.as_str().into());
@@ -250,22 +324,18 @@ impl Controller {
 
     fn reload_from_db(&mut self) {
         if let Ok(db) = self.db.lock() {
-            if let Ok(rows) = db.list_all() {
+            if let Ok(rows) = db.list_summaries() {
                 self.all_records = rows;
             }
         }
     }
 
+    fn load_full_record(&self, id: i64) -> Option<ClipRecord> {
+        self.db.lock().ok().and_then(|d| d.get_by_id(id).ok()).flatten()
+    }
+
     fn load_thumb(&mut self, path: &str) -> Option<Image> {
-        if let Some(img) = self.thumb_cache.get(path) {
-            return Some(img.clone());
-        }
-        if self.thumb_cache.len() >= 48 {
-            self.thumb_cache.clear();
-        }
-        let img = Image::load_from_path(Path::new(path)).ok()?;
-        self.thumb_cache.insert(path.to_string(), img.clone());
-        Some(img)
+        self.thumb_cache.get_or_load(path)
     }
 
     fn render_current_section(&mut self, app: &AppWindow) {
@@ -289,9 +359,19 @@ impl Controller {
         self.sync_settings_props(app);
     }
 
-    fn render_clips(&mut self, app: &AppWindow, q: &str, filter: &str, lang: Language) {
+    fn render_clips(&mut self, app: &AppWindow, q: &str, filter: &str, _lang: Language) {
         let only_pinned = self.section == "pinned";
-        let mut matches: Vec<(usize, usize, ClipRecord)> = self
+        let deep_hits = if !q.is_empty() {
+            self.db
+                .lock()
+                .ok()
+                .and_then(|d| d.search_deep_ids(q).ok())
+                .unwrap_or_default()
+        } else {
+            std::collections::HashSet::new()
+        };
+
+        let mut matches: Vec<(usize, usize, ClipSummary)> = self
             .all_records
             .iter()
             .enumerate()
@@ -307,12 +387,18 @@ impl Controller {
                     ),
                     _ => format!(
                         "{} {} {}",
-                        r.plain_text(),
+                        r.plain_preview(),
                         r.source_app,
                         r.language.as_deref().unwrap_or("")
                     ),
                 };
-                match_score(&hay, q).map(|score| (score, order, r.clone()))
+                if let Some(score) = match_score(&hay, q) {
+                    Some((score, order, r.clone()))
+                } else if deep_hits.contains(&r.id) {
+                    Some((2, order, r.clone()))
+                } else {
+                    None
+                }
             })
             .collect();
 
@@ -330,14 +416,85 @@ impl Controller {
         };
         self.view_mut().selected_index = sel;
 
+        let mut offsets = Vec::with_capacity(count);
+        let mut y = 8.0f32;
+        for rec in &self.shown_clips {
+            offsets.push(y);
+            y += summary_row_height(rec);
+        }
+        self.clip_y_offsets = offsets;
+        self.clips_total_h = if count == 0 { 0.0 } else { y + 8.0 };
+        self.virt_start = 0;
+        self.virt_end = 0;
+
+        app.set_clips_total_count(count as i32);
+        app.set_clips_virtual_height(self.clips_total_h);
+        app.set_selected_index(sel as i32);
+        self.sync_visible_clips(app, app.get_list_scroll_y(), true);
+    }
+
+    fn sync_visible_clips(&mut self, app: &AppWindow, raw_scroll_y: f32, force: bool) {
+        let len = self.shown_clips.len();
+        if len == 0 {
+            if force || self.virt_end != 0 {
+                self.virt_start = 0;
+                self.virt_end = 0;
+                app.set_clips_virtual_offset_y(0.0);
+                app.set_clips(ModelRc::new(VecModel::<ClipRowData>::default()));
+            }
+            return;
+        }
+
+        const VIEW_H: f32 = 480.0;
+        const BUFFER_PX: f32 = 420.0;
+        const RELOAD_MARGIN_PX: f32 = 160.0;
+
+        let max_scroll = (self.clips_total_h - VIEW_H).max(0.0);
+        let top_y = (-raw_scroll_y).clamp(0.0, max_scroll);
+        let bot_y = top_y + VIEW_H;
+
+        if !force && self.virt_end > self.virt_start && self.virt_end <= len {
+            let buf_top_y = self.clip_y_offsets[self.virt_start];
+            let last_idx = self.virt_end - 1;
+            let buf_bot_y =
+                self.clip_y_offsets[last_idx] + summary_row_height(&self.shown_clips[last_idx]);
+            let top_ok = self.virt_start == 0 || top_y >= buf_top_y + RELOAD_MARGIN_PX;
+            let bot_ok = self.virt_end == len || bot_y <= buf_bot_y - RELOAD_MARGIN_PX;
+            if top_ok && bot_ok {
+                return;
+            }
+        }
+
+        let win_top = (top_y - BUFFER_PX).max(0.0);
+        let win_bot = bot_y + BUFFER_PX;
+
+        let start = self
+            .clip_y_offsets
+            .partition_point(|&y| y < win_top)
+            .saturating_sub(1)
+            .min(len - 1);
+        let end = self
+            .clip_y_offsets
+            .partition_point(|&y| y <= win_bot)
+            .max(start + 1)
+            .min(len);
+
+        if !force && start == self.virt_start && end == self.virt_end {
+            return;
+        }
+
+        self.virt_start = start;
+        self.virt_end = end;
+
+        let lang = self.config.lang;
         let now = Database::now_secs();
-        let mut rows = Vec::with_capacity(count);
-        for idx in 0..count {
+        let mut rows = Vec::with_capacity(end - start);
+        for idx in start..end {
             let rec = self.shown_clips[idx].clone();
-            let (title, url_path) = format_clip_title(&rec, lang);
-            let meta = format_clip_meta(&rec, now, lang);
+            let (title, url_path) = format_summary_title(&rec, lang);
+            let meta = format_summary_meta(&rec, now, lang);
             let swatch = if rec.kind == ClipKind::Color {
-                parse_css_color(rec.text_content.trim())
+                parse_css_color(rec.preview_text.trim())
                     .map(|(r, g, b, a)| Color::from_argb_u8(a, r, g, b))
                     .unwrap_or_default()
             } else {
@@ -357,21 +514,15 @@ impl Controller {
                 (Image::default(), false)
             };
 
-            let row_height = match rec.kind {
-                ClipKind::Text => 84.0,
-                ClipKind::Image => 80.0,
-                _ => 64.0,
-            };
-
             rows.push(ClipRowData {
                 id: rec.id as i32,
+                real_index: idx as i32,
                 kind: rec.kind.as_str().into(),
                 title: title.into(),
                 url_path: url_path.into(),
                 meta: meta.into(),
                 pinned: rec.pinned,
-                is_json: matches!(rec.kind, ClipKind::Text | ClipKind::Code)
-                    && is_valid_json(&rec.text_content),
+                is_json: rec.is_json,
                 swatch_color: swatch,
                 thumbnail,
                 has_thumbnail,
@@ -381,12 +532,13 @@ impl Controller {
                 } else {
                     SharedString::default()
                 },
-                row_height,
+                row_height: summary_row_height(&rec),
             });
         }
 
+        let offset_y = self.clip_y_offsets[start];
+        app.set_clips_virtual_offset_y(offset_y);
         app.set_clips(ModelRc::new(VecModel::from(rows)));
-        app.set_selected_index(sel as i32);
     }
 
     fn render_picker(&mut self, app: &AppWindow, q: &str, lang: Language) {
@@ -526,24 +678,19 @@ impl Controller {
         }
     }
 
-    fn scroll_selected_clip_visible(&self, app: &AppWindow) {
+    fn scroll_selected_clip_visible(&mut self, app: &AppWindow) {
         let idx = self.view().selected_index;
-        if idx >= self.shown_clips.len() {
+        let len = self.shown_clips.len();
+        if idx >= len || idx >= self.clip_y_offsets.len() {
             return;
         }
-        let mut y = 8.0f32;
-        for (i, rec) in self.shown_clips.iter().enumerate() {
-            let h = match rec.kind {
-                ClipKind::Text => 84.0,
-                ClipKind::Image => 80.0,
-                _ => 64.0,
-            };
-            if i == idx {
-                app.invoke_scroll_clip_into_view(y, h);
-                return;
-            }
-            y += h;
+        let y = if idx == 0 { 0.0 } else { self.clip_y_offsets[idx] };
+        let mut h = summary_row_height(&self.shown_clips[idx]);
+        if idx + 1 == len {
+            h += 8.0;
         }
+        app.invoke_scroll_clip_into_view(y, h);
+        self.sync_visible_clips(app, app.get_list_scroll_y(), false);
     }
 
     fn show_notice(
@@ -603,6 +750,7 @@ impl Controller {
 
     fn open_popup(&mut self, app: &AppWindow, target_section: &str, ctrl_rc: &Rc<RefCell<Controller>>) {
         let t0 = Instant::now();
+        self.trim_timer.stop();
         let _ = self.ensure_hwnd(app);
         let fg = capture_foreground_window();
         if fg != 0 && fg != self.hwnd {
@@ -633,6 +781,7 @@ impl Controller {
             self.config.position,
             self.prev_hwnd,
         );
+        let _ = app.show();
         self.popup_visible = true;
         app.invoke_focus_search();
 
@@ -646,17 +795,22 @@ impl Controller {
 
     fn hide_popup_window(&mut self, app: &AppWindow) {
         self.focus_timer.stop();
+        self.trim_timer.stop();
         self.popup_visible = false;
+        dcomp_backend::mark_adapter_hidden();
+        let h = self.ensure_hwnd(app);
+        if h != 0 {
+            hide_popup(h);
+        }
         app.set_active_overlay(SharedString::default());
         let mut p = app.get_preview_data();
         p.full_image = Image::default();
         app.set_preview_data(p);
-        let h = self.ensure_hwnd(app);
-        if h != 0 {
-            hide_popup(h);
-        } else {
-            let _ = app.hide();
-        }
+        let _ = app.hide();
+        self.thumb_cache.trim_to(16);
+        self.trim_timer.start(TimerMode::SingleShot, Duration::from_millis(80), || {
+            dcomp_backend::trim_gpu_if_hidden();
+        });
     }
 
     fn write_clip_to_clipboard(&self, rec: &ClipRecord, plain: bool) -> bool {
@@ -712,8 +866,22 @@ impl Controller {
             self.show_notice(app, msg, true, false, app.as_weak(), ctrl_rc);
             return;
         }
-        let ok = self.write_clip_to_clipboard(&rec, plain);
         let prev = self.prev_hwnd;
+        if !plain && rec.kind == ClipKind::Image {
+            let img_path = rec.image_path.clone();
+            self.hide_popup_window(app);
+            if let Some(path) = img_path {
+                std::thread::spawn(move || {
+                    if let Some(dib) = load_png_as_dib(Path::new(&path)) {
+                        if write_dib(&dib) && prev != 0 {
+                            paste_into_window(prev);
+                        }
+                    }
+                });
+            }
+            return;
+        }
+        let ok = self.write_clip_to_clipboard(&rec, plain);
         self.hide_popup_window(app);
         if ok && prev != 0 {
             std::thread::spawn(move || {
@@ -876,15 +1044,19 @@ fn format_size(bytes: u64, lang: Language) -> String {
     }
 }
 
-fn format_file_title(rec: &ClipRecord, lang: Language) -> String {
-    if rec.files.len() == 1 {
-        rec.files[0].clone()
+fn format_file_title_list(files: &[String], lang: Language) -> String {
+    if files.len() == 1 {
+        files[0].clone()
     } else {
-        quantity(rec.files.len(), "файл", "файли", "файлів", "file", lang)
+        quantity(files.len(), "файл", "файли", "файлів", "file", lang)
     }
 }
 
-fn format_clip_title(rec: &ClipRecord, lang: Language) -> (String, String) {
+fn format_file_title(rec: &ClipRecord, lang: Language) -> String {
+    format_file_title_list(&rec.files, lang)
+}
+
+fn format_summary_title(rec: &ClipSummary, lang: Language) -> (String, String) {
     match rec.kind {
         ClipKind::Image => (
             match lang {
@@ -893,16 +1065,14 @@ fn format_clip_title(rec: &ClipRecord, lang: Language) -> (String, String) {
             },
             String::new(),
         ),
-        ClipKind::File => (format_file_title(rec, lang), String::new()),
-        ClipKind::Color => (rec.text_content.trim().to_string(), String::new()),
+        ClipKind::File => (format_file_title_list(&rec.files, lang), String::new()),
+        ClipKind::Color => (rec.preview_text.trim().to_string(), String::new()),
         ClipKind::Code => {
-            let first = rec.text_content.lines().next().unwrap_or("").trim();
+            let first = rec.preview_text.lines().next().unwrap_or("").trim();
             (first.to_string(), String::new())
         }
-        ClipKind::Url => split_url(&rec.text_content),
-        ClipKind::Text => {
-            (format_text_preview(&rec.text_content), String::new())
-        }
+        ClipKind::Url => split_url(&rec.preview_text),
+        ClipKind::Text => (format_text_preview(&rec.preview_text), String::new()),
     }
 }
 
@@ -931,19 +1101,60 @@ fn format_text_preview(raw: &str) -> String {
     if non_empty.is_empty() {
         return String::new();
     }
-    if non_empty.len() == 1 || non_empty[0].chars().count() > 40 {
-        let mut s = truncate_chars(non_empty[0], 74);
+    if non_empty.len() == 1 || non_empty[0].chars().count() > 34 {
+        let mut s = truncate_chars(non_empty[0], 58);
         if non_empty.len() > 1 && !s.ends_with('…') {
             s.push('…');
         }
         return s;
     }
-    let l1 = truncate_chars(non_empty[0], 38);
-    let mut l2 = truncate_chars(non_empty[1], 38);
+    let l1 = truncate_chars(non_empty[0], 30);
+    let mut l2 = truncate_chars(non_empty[1], 30);
     if non_empty.len() > 2 && !l2.ends_with('…') {
         l2.push('…');
     }
     format!("{l1}\n{l2}")
+}
+
+fn format_summary_meta(rec: &ClipSummary, now: i64, lang: Language) -> String {
+    let age = time_ago(rec.updated_at, now, lang);
+    match rec.kind {
+        ClipKind::Image => {
+            let kb = format_size(rec.byte_size, lang);
+            format!("{}×{} · {kb} · {age}", rec.image_width, rec.image_height)
+        }
+        ClipKind::File => {
+            let dir = rec.file_dir.as_deref().unwrap_or("");
+            if dir.is_empty() {
+                age
+            } else {
+                format!("{dir} · {age}")
+            }
+        }
+        ClipKind::Text => {
+            let lines = rec.line_count;
+            let metric = if lines > 2 {
+                quantity(lines, "рядок", "рядки", "рядків", "line", lang)
+            } else {
+                quantity(
+                    rec.text_chars,
+                    "символ",
+                    "символи",
+                    "символів",
+                    "character",
+                    lang,
+                )
+            };
+            format!("{} · {metric} · {age}", rec.source_app)
+        }
+        _ => {
+            if let Some(ref code_lang) = rec.language {
+                format!("{} · {code_lang} · {age}", rec.source_app)
+            } else {
+                format!("{} · {age}", rec.source_app)
+            }
+        }
+    }
 }
 
 fn format_clip_meta(rec: &ClipRecord, now: i64, lang: Language) -> String {
@@ -987,13 +1198,8 @@ fn format_clip_meta(rec: &ClipRecord, now: i64, lang: Language) -> String {
     }
 }
 
-fn extract_hwnd(app: &AppWindow) -> isize {
-    if let Ok(wh) = app.window().window_handle().window_handle() {
-        if let RawWindowHandle::Win32(h) = wh.as_raw() {
-            return h.hwnd.get();
-        }
-    }
-    0
+fn extract_hwnd(_app: &AppWindow) -> isize {
+    dcomp_backend::current_hwnd()
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -1002,15 +1208,56 @@ fn main() -> Result<(), slint::PlatformError> {
         std::process::exit(code);
     }
 
+    let install_elevated_arg = std::env::args().any(|a| a == "--install-elevated-task");
+    let remove_elevated_arg = std::env::args().any(|a| a == "--remove-elevated-task");
+    let relaunch_arg = std::env::args().any(|a| a == "--relaunch");
+    let mut open_settings_on_start = false;
+
+    if install_elevated_arg {
+        let ok = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| install_elevated_task(&exe))
+            .is_ok();
+        if ok {
+            let mut cfg = Config::load();
+            cfg.elevated_mode = true;
+            cfg.startup = true;
+            let _ = cfg.save();
+        }
+        if !relaunch_arg {
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        let _ = request_existing_instance_quit();
+        open_settings_on_start = true;
+    } else if remove_elevated_arg {
+        let ok = remove_elevated_task().is_ok();
+        if ok {
+            let mut cfg = Config::load();
+            cfg.elevated_mode = false;
+            if cfg.startup {
+                let _ = set_autostart(true);
+            }
+            let _ = cfg.save();
+        }
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
     // Ensure only a single SparkClip instance runs
-    let Some(_instance_guard) = acquire_single_instance() else {
+    let Some(_instance_guard) = (if relaunch_arg {
+        acquire_single_instance_with_wait(Duration::from_secs(3))
+    } else {
+        acquire_single_instance()
+    }) else {
         return Ok(());
     };
 
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "-m");
 
+    dcomp_backend::install()?;
+
     let mut config = Config::load();
-    config.startup = is_autostart_enabled();
+    config.elevated_mode = is_running_elevated() || config.elevated_mode;
+    config.startup = is_autostart_enabled() || config.elevated_mode;
     config.disable_win_clipboard = is_windows_clipboard_history_disabled();
     let db = Arc::new(Mutex::new(
         Database::open(&Config::db_path(), &Config::images_dir())
@@ -1165,33 +1412,34 @@ fn main() -> Result<(), slint::PlatformError> {
         })
         .expect("spawn ui bridge");
 
-    // Pre-warm window once to get HWND & apply Windows 11 DWM Rounded corners + topmost
-    app.show()?;
+    // Configure HWND immediately (no D3D11 allocation until first visible frame)
     {
         let mut c = ctrl.borrow_mut();
+        let h = c.ensure_hwnd(&app);
         c.apply_theme(&app);
         c.render_current_section(&app);
+        if open_settings_on_start {
+            app.set_page("settings".into());
+        }
+        if !start_minimized && h != 0 {
+            position_and_show_popup(h, 440.0, 580.0, WindowPosition::Center, 0);
+            let _ = app.show();
+            c.popup_visible = true;
+            if open_settings_on_start {
+                c.start_focus_watcher(&app, &ctrl);
+            } else {
+                app.invoke_focus_search();
+            }
+        }
     }
 
-    // Configure HWND once winit realizes the native window on the first event-loop tick
-    let _init_timer = Timer::default();
+    // Virtualized viewport scroll handler
     {
-        let ctrl_init = Rc::clone(&ctrl);
-        let weak_init = app.as_weak();
-        _init_timer.start(TimerMode::SingleShot, Duration::from_millis(25), move || {
-            let Some(app) = weak_init.upgrade() else { return };
-            let mut c = ctrl_init.borrow_mut();
-            let h = c.ensure_hwnd(&app);
-            if h != 0 {
-                if start_minimized {
-                    hide_popup(h);
-                    c.popup_visible = false;
-                } else {
-                    position_and_show_popup(h, 440.0, 580.0, WindowPosition::Center, 0);
-                    c.popup_visible = true;
-                    app.invoke_focus_search();
-                }
-            }
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_clips_scrolled(move |scroll_y| {
+            let Some(app) = weak.upgrade() else { return };
+            ctrl.borrow_mut().sync_visible_clips(&app, scroll_y, false);
         });
     }
 
@@ -1344,6 +1592,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 app.set_picker_scroll_y(restore_y);
             } else {
                 app.set_list_scroll_y(restore_y);
+                c.sync_visible_clips(&app, restore_y, true);
             }
             app.invoke_focus_search();
         });
@@ -1519,7 +1768,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 if app.get_page().as_str() == "preview" {
                     c.preview_item.clone()
                 } else {
-                    c.shown_clips.get(idx.max(0) as usize).cloned()
+                    c.shown_clips
+                        .get(idx.max(0) as usize)
+                        .and_then(|s| c.load_full_record(s.id))
                 }
             };
             if let Some(rec) = rec_opt {
@@ -1587,7 +1838,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 let rec = if app.get_page().as_str() == "preview" {
                     c.preview_item.clone()
                 } else {
-                    c.shown_clips.get(c.view().selected_index).cloned()
+                    c.shown_clips
+                        .get(c.view().selected_index)
+                        .and_then(|s| c.load_full_record(s.id))
                 };
                 rec.map(|r| c.write_clip_to_clipboard(&r, false)).unwrap_or(false)
             };
@@ -1710,7 +1963,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         app.on_open_preview(move |idx| {
             let Some(app) = weak.upgrade() else { return };
-            let rec_opt = ctrl.borrow().shown_clips.get(idx.max(0) as usize).cloned();
+            let rec_opt = {
+                let c = ctrl.borrow();
+                c.shown_clips
+                    .get(idx.max(0) as usize)
+                    .and_then(|s| c.load_full_record(s.id))
+            };
             if let Some(rec) = rec_opt {
                 ctrl.borrow_mut().open_preview_for(&app, rec);
             }
@@ -1846,6 +2104,8 @@ fn main() -> Result<(), slint::PlatformError> {
             if app.get_page().as_str() == "list" {
                 c.view_mut().scroll_y = app.get_list_scroll_y();
             }
+            c.config.elevated_mode = is_running_elevated() || is_elevated_task_enabled();
+            c.config.startup = is_registry_autostart_enabled() || c.config.elevated_mode;
             c.sync_settings_props(&app);
             app.set_page("settings".into());
         });
@@ -1967,11 +2227,90 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(app) = weak.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             let next = !c.config.startup;
-            if set_autostart(next) {
+            if !next && c.config.elevated_mode {
+                let removed = if is_running_elevated() {
+                    remove_elevated_task().is_ok()
+                } else {
+                    c.focus_timer.stop();
+                    let launched = launch_elevated_self("--remove-elevated-task");
+                    if c.popup_visible {
+                        c.start_focus_watcher(&app, &ctrl);
+                    }
+                    launched
+                };
+                if removed {
+                    let _ = set_autostart(false);
+                    c.config.elevated_mode = false;
+                    c.config.startup = false;
+                    let _ = c.config.save();
+                } else {
+                    let msg = c.t("Запит UAC скасовано", "UAC prompt cancelled").to_string();
+                    c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                }
+            } else if set_autostart(next) {
                 c.config.startup = next;
                 let _ = c.config.save();
             }
             c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_toggle_elevated_mode(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if !c.config.elevated_mode {
+                c.focus_timer.stop();
+                let launched = launch_elevated_self("--install-elevated-task --relaunch");
+                if !launched {
+                    if c.popup_visible {
+                        c.start_focus_watcher(&app, &ctrl);
+                    }
+                    let msg = c.t("Запит UAC скасовано", "UAC prompt cancelled").to_string();
+                    c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                }
+            } else if is_running_elevated() {
+                if remove_elevated_task().is_ok() {
+                    c.config.elevated_mode = false;
+                    if c.config.startup {
+                        let _ = set_autostart(true);
+                    }
+                    let _ = c.config.save();
+                    let msg = c
+                        .t(
+                            "Вимкнено (застосується після перезапуску)",
+                            "Disabled (takes effect after restart)",
+                        )
+                        .to_string();
+                    c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+                }
+                c.sync_settings_props(&app);
+            } else {
+                c.focus_timer.stop();
+                let launched = launch_elevated_self("--remove-elevated-task");
+                if c.popup_visible {
+                    c.start_focus_watcher(&app, &ctrl);
+                }
+                if launched {
+                    c.config.elevated_mode = false;
+                    if c.config.startup {
+                        let _ = set_autostart(true);
+                    }
+                    let _ = c.config.save();
+                    let msg = c
+                        .t(
+                            "Режим Адміністратора вимкнено",
+                            "Administrator mode disabled",
+                        )
+                        .to_string();
+                    c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
+                } else {
+                    let msg = c.t("Запит UAC скасовано", "UAC prompt cancelled").to_string();
+                    c.show_notice(&app, msg, true, false, app.as_weak(), &ctrl);
+                }
+                c.sync_settings_props(&app);
+            }
         });
     }
     {
@@ -2244,7 +2583,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     c.shown_clips
                         .get(idx as usize)
-                        .map(|r| r.text_content.clone())
+                        .and_then(|s| c.load_full_record(s.id))
+                        .map(|r| r.text_content)
                 }
             };
             if let Some(url) = url_opt {
@@ -2268,7 +2608,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     c.shown_clips
                         .get(idx as usize)
-                        .map(|r| r.text_content.clone())
+                        .and_then(|s| c.load_full_record(s.id))
+                        .map(|r| r.text_content)
                 }
             };
             let Some(src_text) = src_opt else { return };
@@ -2434,7 +2775,7 @@ mod tests {
         let long = "Знайшов декілька багів, це чомусь внизу а не зліва. А це ще що? Завантаження просто слово? Ні скелета ні оптимізацій так на всіх табах. Тут взагалі якийсь текст дуже довгий без переносу рядків.";
         let preview = format_text_preview(long);
         assert_eq!(preview.lines().count(), 1);
-        assert!(preview.chars().count() <= 75);
+        assert!(preview.chars().count() <= 59);
         assert!(preview.ends_with('…'));
 
         let multi = "Перший короткий рядок\nДругий рядок теж є\nТретій рядок зайвий\nЧетвертий рядок";

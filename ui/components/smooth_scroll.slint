@@ -1,22 +1,25 @@
 import { Theme } from "../theme.slint";
 
-/// Smooth inertial 60 FPS vertical scroll container with thin Fluent 2 overlay scrollbar.
+/// Smooth inertial VSync-ready vertical scroll container with thin Fluent 2 overlay scrollbar.
 export component SmoothScroll inherits Rectangle {
     in-out property <length> scroll-y: 0px;
+    in property <length> virtual-content-height: 0px;
+    in property <length> virtual-offset-y: 0px;
     out property <length> visible-height: self.height;
+    callback viewport-scrolled(length);
 
-    property <length> content-h: content-box.preferred-height;
+    property <length> content-h: root.virtual-content-height > 0px ? root.virtual-content-height : content-box.preferred-height;
     property <length> max-scroll: max(0px, content-h - self.height);
     property <bool> dragging: false;
     property <length> drag-start-y: 0px;
     property <length> drag-start-scroll: 0px;
 
-    // Clamped & smoothly interpolated offset for silky scrolling
+    // Clamped & smoothly interpolated offset with gentle deceleration
     property <length> target-y: clamp(root.scroll-y, -root.max-scroll, 0px);
     property <length> rendered-y: root.target-y;
     animate rendered-y {
-        duration: (root.dragging || Theme.reduce-motion) ? 0ms : 135ms;
-        easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+        duration: (root.dragging || Theme.reduce-motion) ? 0ms : 150ms;
+        easing: cubic-bezier(0.16, 1.0, 0.30, 1.0);
     }
 
     clip: true;
@@ -27,7 +30,8 @@ export component SmoothScroll inherits Rectangle {
                 return reject;
             }
             if ev.delta-y != 0px {
-                root.scroll-y = clamp(root.target-y + ev.delta-y * 1.15, -root.max-scroll, 0px);
+                root.scroll-y = clamp(root.target-y + ev.delta-y * 0.95, -root.max-scroll, 0px);
+                root.viewport-scrolled(root.scroll-y);
                 return accept;
             }
             return reject;
@@ -36,7 +40,7 @@ export component SmoothScroll inherits Rectangle {
 
     content-box := VerticalLayout {
         x: 0px;
-        y: root.rendered-y;
+        y: root.rendered-y + root.virtual-offset-y;
         width: parent.width;
         alignment: start;
         @children
@@ -85,12 +89,14 @@ export component SmoothScroll inherits Rectangle {
                     let dy = self.mouse-y - root.drag-start-y;
                     let delta-scroll = dy * (root.max-scroll / parent.thumb-travel);
                     root.scroll-y = clamp(root.drag-start-scroll - delta-scroll, -root.max-scroll, 0px);
+                    root.viewport-scrolled(root.scroll-y);
                 }
             }
             scroll-event(ev) => {
                 if root.max-scroll <= 0px { return reject; }
                 if ev.delta-y != 0px {
-                    root.scroll-y = clamp(root.target-y + ev.delta-y * 1.15, -root.max-scroll, 0px);
+                    root.scroll-y = clamp(root.target-y + ev.delta-y * 0.95, -root.max-scroll, 0px);
+                    root.viewport-scrolled(root.scroll-y);
                     return accept;
                 }
                 return reject;

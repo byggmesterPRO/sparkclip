@@ -2,7 +2,7 @@
 ; Compiles cleanly on GitHub Actions windows-latest (`iscc /DAppVersion=0.1.0 installer/sparkclip.iss`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.1"
+  #define AppVersion "0.1.2"
 #endif
 
 #define AppName "SparkClip"
@@ -45,6 +45,8 @@ Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 [CustomMessages]
 english.AutoStart=Start SparkClip automatically with Windows (recommended)
 ukrainian.AutoStart=Запускати SparkClip разом із Windows (рекомендовано)
+english.ElevatedMode=Work in Administrator windows (intercept Win+V over Task Manager / Admin apps — asks UAC once)
+ukrainian.ElevatedMode=Працювати у вікнах Адміністратора (Win+V поверх Argus / Task Manager — разовий запит UAC)
 english.DisableWinClip=Disable built-in Windows Win+V history (frees ~150-900 MB RAM)
 ukrainian.DisableWinClip=Вимкнути вбудовану історію Windows Win+V (звільняє ~150-900 МБ RAM)
 english.StartMenuIcon=Create a Start Menu shortcut
@@ -59,6 +61,7 @@ ukrainian.DeleteUserData=Видалити також збережену істо
 [Tasks]
 Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "disablewinclip"; Description: "{cm:DisableWinClip}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "elevatedmode"; Description: "{cm:ElevatedMode}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "startmenu"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -71,14 +74,24 @@ Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: start
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SparkClip"; ValueData: """{app}\{#AppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SparkClip"; ValueData: """{app}\{#AppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart and not elevatedmode
 Root: HKCU; Subkey: "Software\Microsoft\Clipboard"; ValueType: dword; ValueName: "EnableClipboardHistory"; ValueData: "0"; Tasks: disablewinclip
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchAfter}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#AppExeName}"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+Filename: "{app}\{#AppExeName}"; Parameters: "--install-elevated-task"; Verb: "runas"; Flags: shellexec waituntilterminated skipifsilent; Tasks: elevatedmode
+Filename: "schtasks.exe"; Parameters: "/Run /TN ""SparkClipElevated"""; Description: "{cm:LaunchAfter}"; Flags: runhidden nowait postinstall skipifsilent; Tasks: elevatedmode; Check: IsElevatedTaskInstalled
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchAfter}"; Flags: nowait postinstall skipifsilent; Check: not IsElevatedTaskInstalled
+Filename: "schtasks.exe"; Parameters: "/Run /TN ""SparkClipElevated"""; Flags: runhidden nowait skipifnotsilent; Check: IsElevatedTaskInstalled
+Filename: "{app}\{#AppExeName}"; Parameters: "--minimized"; Flags: nowait skipifnotsilent; Check: not IsElevatedTaskInstalled
 
 [Code]
+function IsElevatedTaskInstalled: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec('schtasks.exe', '/Query /TN "SparkClipElevated"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   CfgDir, CfgFile, LangCode, StartupVal, TomlText: string;
@@ -109,9 +122,12 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Msg: string;
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    { Remove optional elevated Task Scheduler task if the user enabled it }
+    Exec('schtasks.exe', '/Delete /TN "SparkClipElevated" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     { Cleanly restore built-in Windows clipboard history if it was disabled }
     RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\Microsoft\Clipboard', 'EnableClipboardHistory', 1);
     if not UninstallSilent then

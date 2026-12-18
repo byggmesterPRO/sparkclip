@@ -1,9 +1,48 @@
 use crate::storage::classifier::{classify_text, ClipKind};
+use crate::transform::is_valid_json;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub struct ClipSummary {
+    pub id: i64,
+    pub kind: ClipKind,
+    pub preview_text: String,
+    pub text_chars: usize,
+    pub line_count: usize,
+    pub source_app: String,
+    pub language: Option<String>,
+    pub thumb_path: Option<String>,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub byte_size: u64,
+    pub file_dir: Option<String>,
+    pub files: Vec<String>,
+    pub pinned: bool,
+    pub is_json: bool,
+    pub updated_at: i64,
+}
+
+impl ClipSummary {
+    pub fn plain_preview(&self) -> String {
+        if self.kind == ClipKind::File {
+            let dir = self.file_dir.as_deref().unwrap_or("");
+            if !self.files.is_empty() && !dir.is_empty() {
+                return self
+                    .files
+                    .iter()
+                    .map(|f| format!("{dir}\\{f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+        self.preview_text.clone()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ClipRecord {
@@ -77,6 +116,7 @@ impl Database {
                 file_dir TEXT,
                 files_list TEXT,
                 pinned INTEGER NOT NULL DEFAULT 0,
+                is_json INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -84,6 +124,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_clips_pinned ON clips(pinned, updated_at DESC);
             ",
         )?;
+        let _ = conn.execute(
+            "ALTER TABLE clips ADD COLUMN is_json INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
 
         Ok(Self {
             conn,
@@ -112,14 +156,23 @@ impl Database {
         let hash = Self::hash_bytes(cls.kind.as_str(), text.as_bytes());
         let now = Self::now_secs();
         let byte_size = text.len() as i64;
+        let json_flag = if matches!(cls.kind, ClipKind::Text | ClipKind::Code)
+            && text.len() <= 512 * 1024
+            && is_valid_json(text)
+        {
+            1i64
+        } else {
+            0i64
+        };
 
         self.conn.execute(
-            "INSERT INTO clips (content_hash, kind, text_content, source_app, language, byte_size, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO clips (content_hash, kind, text_content, source_app, language, byte_size, is_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
              ON CONFLICT(content_hash) DO UPDATE SET
                 updated_at = excluded.updated_at,
+                is_json = excluded.is_json,
                 source_app = CASE WHEN excluded.source_app != '' THEN excluded.source_app ELSE clips.source_app END",
-            params![hash, cls.kind.as_str(), text, source_app, cls.language, byte_size, now],
+            params![hash, cls.kind.as_str(), text, source_app, cls.language, byte_size, json_flag, now],
         )?;
 
         self.conn.query_row(
@@ -208,6 +261,7 @@ impl Database {
         )
     }
 
+    #[cfg(test)]
     pub fn list_all(&self) -> rusqlite::Result<Vec<ClipRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, content_hash, kind, text_content, source_app, language,
@@ -218,6 +272,32 @@ impl Database {
         )?;
         let rows = stmt.query_map([], Self::map_row)?;
         rows.collect()
+    }
+
+    pub fn list_summaries(&self) -> rusqlite::Result<Vec<ClipSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, substr(text_content, 1, 512), length(text_content),
+                    CASE WHEN text_content = '' THEN 0
+                         ELSE (length(text_content) - length(replace(text_content, char(10), '')) + 1)
+                    END,
+                    source_app, language, thumb_path, image_width, image_height,
+                    byte_size, file_dir, files_list, pinned, is_json, updated_at
+             FROM clips
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], Self::map_summary_row)?;
+        rows.collect()
+    }
+
+    pub fn search_deep_ids(&self, query_lower: &str) -> rusqlite::Result<HashSet<i64>> {
+        if query_lower.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM clips WHERE length(text_content) > 512 AND instr(lower(text_content), ?1) > 0",
+        )?;
+        let rows = stmt.query_map(params![query_lower], |r| r.get::<_, i64>(0))?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     pub fn get_by_id(&self, id: i64) -> rusqlite::Result<Option<ClipRecord>> {
@@ -384,6 +464,33 @@ impl Database {
         }
     }
 
+    fn map_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipSummary> {
+        let kind_s: String = row.get(1)?;
+        let files_raw: Option<String> = row.get(12)?;
+        let files = files_raw
+            .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+            .unwrap_or_default();
+
+        Ok(ClipSummary {
+            id: row.get(0)?,
+            kind: ClipKind::from_db(&kind_s),
+            preview_text: row.get(2)?,
+            text_chars: row.get::<_, i64>(3)?.max(0) as usize,
+            line_count: row.get::<_, i64>(4)?.max(0) as usize,
+            source_app: row.get(5)?,
+            language: row.get(6)?,
+            thumb_path: row.get(7)?,
+            image_width: row.get::<_, i64>(8)?.max(0) as u32,
+            image_height: row.get::<_, i64>(9)?.max(0) as u32,
+            byte_size: row.get::<_, i64>(10)?.max(0) as u64,
+            file_dir: row.get(11)?,
+            files,
+            pinned: row.get::<_, i64>(13)? != 0,
+            is_json: row.get::<_, i64>(14)? != 0,
+            updated_at: row.get(15)?,
+        })
+    }
+
     fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipRecord> {
         let kind_s: String = row.get(2)?;
         let files_raw: Option<String> = row.get(12)?;
@@ -442,5 +549,175 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, id1);
         assert!(remaining[0].pinned);
+    }
+
+    #[test]
+    fn summaries_avoid_loading_large_blobs_and_deep_search_finds_tail_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.db"), &dir.path().join("images")).unwrap();
+
+        let big_body = format!("{}\nTAIL_NEEDLE_XYZ", "a".repeat(100 * 1024));
+        let id_big = db.insert_text(&big_body, "Code").unwrap();
+        let id_json = db.insert_text(r#"{"spark": true, "count": 42}"#, "Terminal").unwrap();
+
+        let summaries = db.list_summaries().unwrap();
+        assert_eq!(summaries.len(), 2);
+
+        let big_s = summaries.iter().find(|s| s.id == id_big).unwrap();
+        assert!(big_s.preview_text.chars().count() <= 512);
+        assert_eq!(big_s.text_chars, big_body.chars().count());
+        assert_eq!(big_s.line_count, 2);
+        assert!(!big_s.is_json);
+
+        let json_s = summaries.iter().find(|s| s.id == id_json).unwrap();
+        assert!(json_s.is_json);
+
+        let deep_hits = db.search_deep_ids("tail_needle_xyz").unwrap();
+        assert!(deep_hits.contains(&id_big));
+        assert!(!deep_hits.contains(&id_json));
+    }
+
+    #[test]
+    fn stress_1000_items_regression() {
+        use crate::storage::images::save_rgba_image;
+        use image::{Rgba, RgbaImage};
+        use std::time::Instant;
+
+        let seed_env = std::env::var_os("SPARKCLIP_BENCH_SEED_DIR").filter(|v| !v.is_empty());
+        let temp_holder = if seed_env.is_none() {
+            Some(tempfile::tempdir().unwrap())
+        } else {
+            None
+        };
+        let root_dir = seed_env
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp_holder.as_ref().unwrap().path().to_path_buf());
+        let images_dir = root_dir.join("images");
+        let db = Database::open(&root_dir.join("history.db"), &images_dir).unwrap();
+
+        let big_pad = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(1850);
+        db.conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        for i in 0..1000usize {
+            if i % 5 == 0 {
+                let seed_v = (i / 5) as u8;
+                let mut rgba = RgbaImage::new(320, 180);
+                for (x, y, px) in rgba.enumerate_pixels_mut() {
+                    *px = Rgba([
+                        (x as u8).wrapping_add(seed_v),
+                        (y as u8).wrapping_mul(2).wrapping_add(seed_v),
+                        seed_v.wrapping_mul(3),
+                        255,
+                    ]);
+                }
+                let saved = save_rgba_image(&rgba, &images_dir).unwrap();
+                db.insert_image(
+                    &saved.content_hash,
+                    &saved.full_path,
+                    &saved.thumb_path,
+                    1920,
+                    1080,
+                    saved.byte_size.max(64 * 1024),
+                    "SnippingTool.exe",
+                )
+                .unwrap();
+            } else if i % 20 == 8 {
+                // 50 large ~100KB blobs (indices 8, 28, ..., 248, ..., 988)
+                if (i / 20) % 2 == 0 {
+                    let json = format!(r#"{{"id":{i},"payload":"{big_pad}","tail":"TAIL_NEEDLE_{i}"}}"#);
+                    db.insert_text(&json, "Code.exe").unwrap();
+                } else {
+                    let big = format!("[Log #{i}] {big_pad}\nTAIL_NEEDLE_{i}");
+                    db.insert_text(&big, "WindowsTerminal.exe").unwrap();
+                }
+            } else if i % 5 == 2 {
+                db.insert_text(
+                    &format!("https://github.com/rostikowb/sparkclip/issues/{i}?ref=stress_{i}"),
+                    "chrome.exe",
+                )
+                .unwrap();
+            } else if i % 5 == 3 {
+                db.insert_text(
+                    &format!("fn clip_{i}(y: f32) -> f32 {{ (y * 0.95).clamp(-68000.0, 0.0) }}"),
+                    "Code.exe",
+                )
+                .unwrap();
+            } else {
+                db.insert_text(
+                    &format!("[#{i}] Стрес-тест 1000 записів: віртуалізація списку та стабільний буфер"),
+                    "Telegram.exe",
+                )
+                .unwrap();
+            }
+        }
+        db.conn.execute_batch("COMMIT;").unwrap();
+
+        let t_load = Instant::now();
+        let summaries = db.list_summaries().unwrap();
+        let db_load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(summaries.len(), 1000);
+        println!("STRESS_1000_DB_LOAD_MS={db_load_ms:.2}");
+        if cfg!(debug_assertions) {
+            assert!(db_load_ms < 800.0, "Debug list_summaries took {db_load_ms:.2} ms");
+        } else {
+            assert!(db_load_ms < 250.0, "Release list_summaries took {db_load_ms:.2} ms");
+        }
+
+        let summary_bytes: usize = summaries
+            .iter()
+            .map(|s| {
+                s.preview_text.len()
+                    + s.source_app.len()
+                    + s.language.as_deref().map_or(0, str::len)
+                    + s.thumb_path.as_deref().map_or(0, str::len)
+                    + s.file_dir.as_deref().map_or(0, str::len)
+                    + s.files.iter().map(String::len).sum::<usize>()
+            })
+            .sum();
+        let summary_kb = summary_bytes as f64 / 1024.0;
+        println!("STRESS_1000_SUMMARIES_RAM_KB={summary_kb:.1}");
+        assert!(summary_kb < 1024.0, "Summaries string footprint too big: {summary_kb:.1} KB");
+
+        let t_search = Instant::now();
+        let hits = db.search_deep_ids("tail_needle_248").unwrap();
+        let search_ms = t_search.elapsed().as_secs_f64() * 1000.0;
+        println!("STRESS_1000_DEEP_SEARCH_MS={search_ms:.2}");
+        assert!(!hits.is_empty(), "Deep search should find tail_needle_248");
+        if cfg!(debug_assertions) {
+            assert!(search_ms < 250.0, "Debug deep search took {search_ms:.2} ms");
+        } else {
+            assert!(search_ms < 100.0, "Release deep search took {search_ms:.2} ms");
+        }
+
+        // Virtualized viewport math check over 1000 items (top, middle, bottom)
+        let mut offsets = Vec::with_capacity(summaries.len());
+        let mut y = 8.0f32;
+        for s in &summaries {
+            offsets.push(y);
+            y += match s.kind {
+                ClipKind::Text => 84.0,
+                ClipKind::Image => 80.0,
+                _ => 64.0,
+            };
+        }
+        let total_h = y + 8.0;
+        let max_scroll = (total_h - 480.0).max(0.0);
+        let mut max_mounted = 0usize;
+        for raw_y in [0.0f32, -35_000.0f32, -max_scroll] {
+            let top_y = (-raw_y).clamp(0.0, max_scroll);
+            let win_top = (top_y - 420.0).max(0.0);
+            let win_bot = top_y + 480.0 + 420.0;
+            let start = offsets.partition_point(|&oy| oy < win_top).saturating_sub(1);
+            let end = offsets.partition_point(|&oy| oy <= win_bot).max(start + 1).min(summaries.len());
+            max_mounted = max_mounted.max(end - start);
+        }
+        println!("STRESS_1000_MAX_MOUNTED_ROWS={max_mounted}");
+        assert!(max_mounted <= 25, "Too many mounted rows: {max_mounted}");
+
+        if seed_env.is_none() {
+            let removed = db.prune(500, 30).unwrap();
+            assert_eq!(removed, 500);
+            assert_eq!(db.list_summaries().unwrap().len(), 500);
+        }
     }
 }

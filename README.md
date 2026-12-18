@@ -6,10 +6,10 @@
 
 **The native clipboard manager Windows 11 should have shipped with.**
 
-Ultra-fast clipboard history, pinned snippets, offline image OCR, smart text transforms, and bilingual emoji picker — built in pure **Rust + Slint** with **8.7 MB idle RAM** and **0.00% idle CPU**.
+Ultra-fast clipboard history, pinned snippets, offline image OCR, smart text transforms, and bilingual emoji picker — built in pure **Rust + Slint** over **native Win32 + DirectComposition** with **~4–6 MB idle RAM** and **0.00% idle CPU**.
 
 [![Windows 11 x64](https://img.shields.io/badge/Windows%2011-x64%20Native-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/rostikowb/sparkclip/releases)
-[![Idle RAM](https://img.shields.io/badge/Idle%20RAM-8.7%20MB-79DBC2?style=flat-square)](docs/assets/ram-benchmark.svg)
+[![Idle RAM](https://img.shields.io/badge/Idle%20RAM-4--6%20MB-79DBC2?style=flat-square)](docs/assets/ram-benchmark.svg)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.00%25-87C6FF?style=flat-square)](#why-sparkclip)
 [![License: MIT](https://img.shields.io/badge/License-MIT-BAABFF?style=flat-square)](LICENSE)
 
@@ -31,7 +31,7 @@ Ultra-fast clipboard history, pinned snippets, offline image OCR, smart text tra
 
 Windows 11's built-in `Win + V` host (`TextInputHost.exe` + `cbdhsvc`) routinely consumes **450–930 MB RAM** and hesitates every time you press the shortcut. Most alternatives pull in **Electron**, **WebView2**, or **Qt** — trading one bloated runtime for another.
 
-SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win32 hooks, SQLite WAL, and software-rendered Slint — **zero WebView2, zero OpenGL driver overhead, zero telemetry**.
+SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win32 hooks, Direct3D 11 + DirectComposition flip-model presentation, SQLite WAL, and O(1) virtualized lists — **zero WebView2, zero `wgpu`/OpenGL bloat, zero telemetry**.
 
 <p align="center">
   <img src="docs/assets/ram-benchmark.svg" alt="Idle Private RAM Comparison Chart" width="760"/>
@@ -39,7 +39,7 @@ SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win
 
 | Clipboard Manager | Idle Private RAM | Engine | Replaces `Win+V` | Offline Image OCR | Privacy Guard | License |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| **SparkClip** | **8.7 MB** | **Pure Rust + Slint + Win32** | Yes (no Start flicker) | **Built-in WinRT OCR** | Password + `.exe` filter | MIT |
+| **SparkClip** | **4–6 MB** *(5.8 MB @ 1,000 items)* | **Rust + Slint + Win32 DirectComposition** | Yes (+ optional Admin UIPI mode) | **Built-in WinRT OCR** | Password + `.exe` filter | MIT |
 | Windows `Win + V` | 450–930 MB | XAML / WebView | Built-in | No | Basic | Proprietary |
 | Ditto | 15–35 MB | C++ / MFC | Via config | No | Yes | GPL |
 | CopyQ | 40–90 MB | C++ / Qt | Via config | Plugin | Partial | GPL |
@@ -49,7 +49,9 @@ SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win
 
 ## Highlights Built for Speed
 
-- **Native `Win + V` Replacement (Plus `Alt + V` & `Alt + .`)** — Low-level hook intercepts `Win + V` cleanly without popping the Start Menu, restores focus to your previous app, and pastes with `SendInput` (`Enter`) or strips formatting (`Shift + Enter`).
+- **Native `Win + V` Replacement (Plus `Alt + V` & `Alt + .`)** — Low-level hook intercepts `Win + V` cleanly without popping the Start Menu, hides instantaneously, restores focus with high-resolution waitable timers, and pastes via `SendInput` (`Enter`) or plain text (`Shift + Enter`) — with non-blocking async decoding for large PNG screenshots.
+- **Works Over Administrator Windows *(Optional)*** — By default SparkClip runs completely without admin rights. Because Windows UIPI blocks non-elevated hooks over elevated apps (Task Manager, Admin PowerShell, Argus), Settings includes an optional **Work in Administrator windows** toggle that registers a battery-safe Scheduled Task (`HighestAvailable`) after a single UAC prompt.
+- **Hardware VBlank-Paced DirectComposition UI** — `DXGI_SWAP_EFFECT_FLIP_DISCARD` + `FrameLatencyWaitableObject` synced to your display refresh rate, lazy D3D11 init (`0` GPU objects in tray), automatic `IDXGIDevice3::Trim()` on hide, and O(1) list virtualization (~19 mounted rows even at 1,000+ items).
 - **Offline Windows 11 OCR (`Extract text`)** — Press `Space` on any copied screenshot to extract Ukrainian/English text offline using Windows' native `Media.Ocr` engine with **zero bundled ML weights**, then edit or paste immediately. Save any clip as PNG via `Ctrl + S`.
 - **Smart Auto-Classification & Live Swatches** — Automatically separates plain text, code (`Rust`, `TypeScript`, `Python`, `PowerShell`, `CSS`, `SQL`, `JSON`, `HTML`), URLs (domain + muted path), colors (`#HEX`, `rgb()`, `hsl()` with circular color swatch), screenshots (async PNG thumbnails), and Explorer files (`CF_HDROP`).
 - **1-Click Text Transforms** — Trim/clean whitespace, `UPPERCASE`, `lowercase`, `JSON Pretty-Print`, or open URLs directly from the right-click context menu or Quick Preview.
@@ -66,7 +68,7 @@ SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win
 Download `SparkClip-Setup-vX.Y.Z.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest):
 - Installs **without admin rights** (`%LOCALAPPDATA%\Programs\SparkClip`).
 - English & Ukrainian installer UI (defaults to English).
-- Choose **Start with Windows** (on by default), Start Menu shortcut, and optional Desktop icon.
+- Choose **Start with Windows** (on by default), optional **Work in Administrator windows** (off by default — prompts UAC once to register a Scheduled Task), Start Menu shortcut, and optional Desktop icon.
 
 ### Option 2: Portable Single-EXE
 Download `sparkclip.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest) and run it anywhere. Pass `--minimized` to launch straight into the system tray.

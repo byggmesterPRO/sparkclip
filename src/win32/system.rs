@@ -1,14 +1,25 @@
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
-use windows::core::{BOOL, PCWSTR, w};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const ELEVATED_TASK_NAME: &str = "SparkClipElevated";
 
 pub fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -116,7 +127,7 @@ pub fn read_reduce_motion() -> bool {
     false
 }
 
-pub fn is_autostart_enabled() -> bool {
+pub fn is_registry_autostart_enabled() -> bool {
     let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     let name = w!("SparkClip");
     unsafe {
@@ -138,6 +149,186 @@ pub fn is_autostart_enabled() -> bool {
         }
     }
     false
+}
+
+pub fn is_autostart_enabled() -> bool {
+    is_registry_autostart_enabled()
+}
+
+pub fn is_running_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+pub fn is_elevated_task_enabled() -> bool {
+    Command::new("schtasks.exe")
+        .args(["/Query", "/TN", ELEVATED_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn build_elevated_task_xml(exe_path: &str, user_id: &str) -> String {
+    let exe_esc = escape_xml(exe_path);
+    let user_esc = escape_xml(user_id);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+      <UserId>{user_esc}</UserId>\r\n\
+    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+      <UserId>{user_esc}</UserId>\r\n\
+      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>false</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\r\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n\
+    <IdleSettings>\r\n\
+      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n\
+      <RestartOnIdle>false</RestartOnIdle>\r\n\
+    </IdleSettings>\r\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n\
+    <Enabled>true</Enabled>\r\n\
+    <Hidden>false</Hidden>\r\n\
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n\
+    <WakeToRun>false</WakeToRun>\r\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
+    <Priority>7</Priority>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{exe_esc}</Command>\r\n\
+      <Arguments>--minimized</Arguments>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n"
+    )
+}
+
+fn current_user_id() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    if domain.is_empty() {
+        user
+    } else if user.is_empty() {
+        domain
+    } else {
+        format!("{domain}\\{user}")
+    }
+}
+
+pub fn install_elevated_task(exe: &Path) -> Result<(), String> {
+    let exe_str = exe.to_string_lossy().to_string();
+    let user_id = current_user_id();
+    if user_id.is_empty() {
+        return Err("Unable to determine current Windows user".into());
+    }
+    let xml = build_elevated_task_xml(&exe_str, &user_id);
+    let mut utf16_bytes = Vec::with_capacity(2 + xml.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in xml.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!("sparkclip_task_{}.xml", std::process::id()));
+    std::fs::write(&tmp_path, &utf16_bytes).map_err(|e| e.to_string())?;
+
+    let tmp_arg = tmp_path.to_string_lossy().to_string();
+    let output = Command::new("schtasks.exe")
+        .args(["/Create", "/TN", ELEVATED_TASK_NAME, "/XML", &tmp_arg, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let out = output.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!("schtasks /Create failed: {stdout} {stderr}").trim().to_string());
+    }
+
+    // Avoid double-launching via HKCU Run + Scheduled Task
+    let _ = set_autostart(false);
+    Ok(())
+}
+
+pub fn remove_elevated_task() -> Result<(), String> {
+    let out = Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", ELEVATED_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // Check if it was already absent
+    if !is_elevated_task_enabled() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(format!("schtasks /Delete failed: {}", stderr.trim()))
+}
+
+pub fn launch_elevated_self(args: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let wide_exe = to_wide(&exe.to_string_lossy());
+    let wide_args = to_wide(args);
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(wide_exe.as_ptr()),
+            PCWSTR(wide_args.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (hinst.0 as isize) > 32
 }
 
 pub fn set_autostart(enabled: bool) -> bool {
@@ -256,5 +447,25 @@ pub fn open_in_explorer(dir: &str, first_file: Option<&str>) {
         }
     } else {
         open_shell_path(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_valid_battery_safe_elevated_task_xml() {
+        let xml = build_elevated_task_xml(
+            r"C:\Program Files\Spark & Clip\sparkclip.exe",
+            r"PC\Test<User>",
+        );
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<Arguments>--minimized</Arguments>"));
+        assert!(xml.contains("Spark &amp; Clip\\sparkclip.exe"));
+        assert!(xml.contains("PC\\Test&lt;User&gt;"));
     }
 }

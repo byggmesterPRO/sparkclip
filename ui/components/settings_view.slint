@@ -116,6 +116,7 @@ export component SettingsView inherits VerticalLayout {
     in property <string> pref-lang: "uk";
     in property <bool> pref-startup: false;
     in property <bool> pref-disable-win-clip: false;
+    in property <bool> pref-elevated-mode: false;
     in property <string> pref-theme: "system";
     in property <string> pref-material: "mica";
     in property <string> pref-accent: "auto";
@@ -137,6 +138,7 @@ export component SettingsView inherits VerticalLayout {
     callback set-lang(string);
     callback toggle-startup();
     callback toggle-disable-win-clip();
+    callback toggle-elevated-mode();
     callback set-theme(string);
     callback set-material(string);
     callback set-accent(string);
@@ -243,6 +245,16 @@ export component SettingsView inherits VerticalLayout {
                     y: (parent.height - self.height) / 2;
                     checked: pref-disable-win-clip;
                     toggled => { root.toggle-disable-win-clip(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-elevated-mode;
+                subtitle: I18n.set-elevated-mode-sub;
+                ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: pref-elevated-mode;
+                    toggled => { root.toggle-elevated-mode(); }
                 }
             }
 

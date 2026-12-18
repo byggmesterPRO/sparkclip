@@ -140,6 +140,7 @@ pub struct Config {
     pub emoji_hotkey: String,
     pub position: WindowPosition,
     pub startup: bool,
+    pub elevated_mode: bool,
     pub disable_win_clipboard: bool,
     pub history_limit: usize,
     pub retention_days: u32,
@@ -163,6 +164,7 @@ impl Default for Config {
             emoji_hotkey: "Alt+Period".to_string(),
             position: WindowPosition::Cursor,
             startup: false,
+            elevated_mode: false,
             disable_win_clipboard: false,
             history_limit: 500,
             retention_days: 30,
@@ -192,6 +194,9 @@ impl Default for Config {
 
 impl Config {
     pub fn config_dir() -> PathBuf {
+        if let Some(custom) = std::env::var_os("SPARKCLIP_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(custom);
+        }
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -199,6 +204,9 @@ impl Config {
     }
 
     pub fn data_dir() -> PathBuf {
+        if let Some(custom) = std::env::var_os("SPARKCLIP_DATA_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(custom);
+        }
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));

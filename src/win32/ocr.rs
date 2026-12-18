@@ -291,6 +291,27 @@ mod tests {
 
     #[test]
     fn recognizes_dark_mode_cyrillic_without_latin_garble() {
+        let has_cyrillic_pack = OcrEngine::AvailableRecognizerLanguages()
+            .ok()
+            .map(|langs| {
+                let n = langs.Size().unwrap_or(0);
+                (0..n).any(|i| {
+                    langs
+                        .GetAt(i)
+                        .ok()
+                        .and_then(|l| l.LanguageTag().ok())
+                        .map(|t| {
+                            let low = t.to_string().to_ascii_lowercase();
+                            low.starts_with("uk") || low.starts_with("ru")
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !has_cyrillic_pack {
+            return;
+        }
+
         let w = 680i32;
         let h = 110i32;
         let dir = tempfile::tempdir().unwrap();

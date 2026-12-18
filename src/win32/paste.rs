@@ -1,7 +1,12 @@
 use crate::win32::window::force_foreground;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Threading::{
+    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     VIRTUAL_KEY, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
@@ -12,28 +17,66 @@ pub fn capture_foreground_window() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
+/// Sleeps with ~1 ms precision using `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`
+/// instead of Windows' default ~15.6 ms `thread::sleep` quantum.
+fn precise_sleep(ms: u32) {
+    if ms == 0 {
+        return;
+    }
+    unsafe {
+        if let Ok(timer) = CreateWaitableTimerExW(
+            None,
+            PCWSTR::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        ) {
+            let due_time = -(ms as i64) * 10_000;
+            if SetWaitableTimer(timer, &due_time, 0, None, None, false).is_ok() {
+                let _ = WaitForSingleObject(timer, INFINITE);
+                let _ = CloseHandle(timer);
+                return;
+            }
+            let _ = CloseHandle(timer);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(ms as u64));
+}
+
 /// Restores focus to `prev_hwnd` and synthesizes a clean `Ctrl+V` keystroke.
 pub fn paste_into_window(prev_hwnd_raw: isize) {
     if prev_hwnd_raw == 0 {
         return;
     }
     let target = HWND(prev_hwnd_raw as *mut c_void);
-    unsafe {
+    let already_fg = unsafe {
         if !IsWindow(Some(target)).as_bool() {
             return;
         }
+        GetForegroundWindow() == target
+    };
+
+    if !already_fg {
         force_foreground(target);
+        let fg_start = Instant::now();
+        while fg_start.elapsed() < Duration::from_millis(45) {
+            if unsafe { GetForegroundWindow() == target } {
+                break;
+            }
+            precise_sleep(2);
+        }
     }
 
-    // Give target app a short moment to regain focus and avoid colliding with held Shift/Alt/Win
+    // Avoid colliding with physically held Shift/Alt/Win modifiers
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(160) {
+    while start.elapsed() < Duration::from_millis(140) {
         if !any_interfering_modifier_down() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        precise_sleep(3);
     }
-    std::thread::sleep(Duration::from_millis(28));
+
+    // Tiny settle window so the target app's message loop finishes WM_ACTIVATE before Ctrl+V
+    precise_sleep(5);
 
     send_ctrl_v();
 }
@@ -79,5 +122,21 @@ fn kbd_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_res_waitable_sleep_completes_quickly() {
+        let t0 = Instant::now();
+        precise_sleep(5);
+        assert!(
+            t0.elapsed() < Duration::from_millis(45),
+            "precise_sleep(5) took {:?}",
+            t0.elapsed()
+        );
     }
 }

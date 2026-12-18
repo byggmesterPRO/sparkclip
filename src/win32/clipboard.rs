@@ -37,13 +37,13 @@ pub enum ClipboardPayload {
 }
 
 fn open_clipboard_with_retry(owner: Option<HWND>) -> bool {
-    for _ in 0..5 {
+    for _ in 0..8 {
         unsafe {
             if OpenClipboard(owner).is_ok() {
                 return true;
             }
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(4));
     }
     false
 }
@@ -100,6 +100,23 @@ pub fn read_clipboard(ignore_passwords: bool, excluded_apps: &[String]) -> Optio
         let _ = CloseClipboard();
     }
     result
+}
+
+pub fn read_text_simple() -> Option<String> {
+    if !open_clipboard_with_retry(None) {
+        return None;
+    }
+    let out = unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
+            read_unicode_text()
+        } else {
+            None
+        }
+    };
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    out
 }
 
 unsafe fn read_global_bytes(format: u32) -> Option<Vec<u8>> {

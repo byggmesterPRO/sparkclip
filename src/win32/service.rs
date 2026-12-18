@@ -39,6 +39,7 @@ const WM_APP_HOTKEY_EMOJI: u32 = WM_APP + 4;
 const WM_APP_RELOAD_KEYS: u32 = WM_APP + 5;
 const WM_APP_UPDATE_TRAY: u32 = WM_APP + 6;
 const WM_APP_SHUTDOWN: u32 = WM_APP + 7;
+const WM_APP_QUIT_APP: u32 = WM_APP + 8;
 
 const HOTKEY_ID_MAIN: i32 = 1;
 const HOTKEY_ID_EMOJI: i32 = 2;
@@ -182,6 +183,14 @@ pub struct SingleInstanceGuard {
 /// Ensures only one SparkClip instance runs. If another is already running, wakes it and returns None.
 pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     unsafe {
+        if std::env::var_os("SPARKCLIP_DATA_DIR").is_some_and(|v| !v.is_empty()) {
+            let name = format!("Local\\SparkClip_Bench_{}", std::process::id());
+            let wname = to_wide(&name);
+            let handle = CreateMutexW(None, true, PCWSTR(wname.as_ptr())).ok()?;
+            return Some(SingleInstanceGuard {
+                _handle: handle.0 as isize,
+            });
+        }
         let handle = CreateMutexW(None, true, w!("Local\\SparkClip_SingleInstance_V1")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(existing) = FindWindowW(CLASS_NAME, PCWSTR::null()) {
@@ -194,6 +203,44 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
         Some(SingleInstanceGuard {
             _handle: handle.0 as isize,
         })
+    }
+}
+
+fn try_acquire_single_instance_raw() -> Result<SingleInstanceGuard, bool> {
+    unsafe {
+        let handle = CreateMutexW(None, true, w!("Local\\SparkClip_SingleInstance_V1"))
+            .map_err(|_| false)?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Err(true);
+        }
+        Ok(SingleInstanceGuard {
+            _handle: handle.0 as isize,
+        })
+    }
+}
+
+pub fn request_existing_instance_quit() -> bool {
+    unsafe {
+        if let Ok(existing) = FindWindowW(CLASS_NAME, PCWSTR::null()) {
+            if !existing.0.is_null() {
+                let _ = PostMessageW(Some(existing), WM_APP_QUIT_APP, WPARAM(0), LPARAM(0));
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn acquire_single_instance_with_wait(max_wait: std::time::Duration) -> Option<SingleInstanceGuard> {
+    let deadline = std::time::Instant::now() + max_wait;
+    loop {
+        match try_acquire_single_instance_raw() {
+            Ok(guard) => return Some(guard),
+            Err(true) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -569,6 +616,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_SHUTDOWN => {
             let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_APP_QUIT_APP => {
+            emit(ServiceEvent::Quit);
             LRESULT(0)
         }
         WM_TRAY_ICON => {

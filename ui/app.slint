@@ -134,8 +134,11 @@ export component AppWindow inherits Window {
     // Appearance material
     in property <string> material: "mica"; // mica | acrylic | solid
 
-    // Data models
+    // Data models (virtualized viewport window for clips)
     in property <[ClipRowData]> clips;
+    in property <int> clips-total-count: 0;
+    in property <length> clips-virtual-height: 0px;
+    in property <length> clips-virtual-offset-y: 0px;
     in property <[CategoryTabData]> picker-categories;
     in-out property <int> active-picker-category: 0;
     in property <[GlyphRowData]> picker-rows;
@@ -157,6 +160,7 @@ export component AppWindow inherits Window {
     in property <string> pref-lang: "en";
     in property <bool> pref-startup: false;
     in property <bool> pref-disable-win-clip: false;
+    in property <bool> pref-elevated-mode: false;
     in property <string> pref-theme: "system";
     in property <string> pref-material: "mica";
     in property <string> pref-accent: "auto";
@@ -186,7 +190,7 @@ export component AppWindow inherits Window {
     in-out property <bool> notice-has-undo: false;
 
     property <bool> is-picker: section == "emoji" || section == "symbols";
-    property <bool> has-items: is-picker ? (picker-total-count > 0) : (clips.length > 0);
+    property <bool> has-items: is-picker ? (picker-total-count > 0) : (clips-total-count > 0);
     property <string> filter-label: type-filter == "text" ? I18n.type-text
         : type-filter == "image" ? I18n.type-image
         : type-filter == "code" ? I18n.type-code
@@ -196,6 +200,7 @@ export component AppWindow inherits Window {
         : I18n.type-all;
 
     // Callbacks into Rust
+    callback clips-scrolled(length);
     callback section-changed(string);
     callback search-changed(string);
     callback filter-changed(string);
@@ -229,6 +234,7 @@ export component AppWindow inherits Window {
     callback set-lang(string);
     callback set-startup-toggle();
     callback toggle-disable-win-clip();
+    callback toggle-elevated-mode();
     callback set-theme(string);
     callback set-material(string);
     callback set-accent(string);
@@ -786,29 +792,35 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
 
                     clips-scroll := SmoothScroll {
-                        visible: !root.is-picker && root.clips.length > 0;
+                        visible: !root.is-picker && root.clips-total-count > 0;
                         width: 100%;
                         height: 100%;
                         scroll-y <=> root.list-scroll-y;
+                        virtual-content-height: root.clips-virtual-height;
+                        virtual-offset-y: root.clips-virtual-offset-y;
+                        viewport-scrolled(sy) => { root.clips-scrolled(sy); }
 
                         VerticalLayout {
-                            padding: 8px;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 0px;
+                            padding-bottom: 0px;
                             spacing: 0px;
                             alignment: start;
 
-                            for clip[idx] in root.clips: ClipRow {
+                            for clip in root.clips: ClipRow {
                                 item: clip;
-                                selected: idx == root.selected-index;
+                                selected: clip.real-index == root.selected-index;
                                 pointer-active: root.pointer-active;
-                                activate => { root.paste-clip(idx, false); }
-                                select-only => { root.select-index(idx); }
-                                pin-clicked => { root.toggle-pin-clip(idx); }
-                                plain-clicked => { root.paste-clip(idx, true); }
-                                delete-clicked => { root.delete-clip(idx); }
+                                activate => { root.paste-clip(clip.real-index, false); }
+                                select-only => { root.select-index(clip.real-index); }
+                                pin-clicked => { root.toggle-pin-clip(clip.real-index); }
+                                plain-clicked => { root.paste-clip(clip.real-index, true); }
+                                delete-clicked => { root.delete-clip(clip.real-index); }
                                 context-requested(mx, my) => {
-                                    root.select-index(idx);
+                                    root.select-index(clip.real-index);
                                     root.context-x = mx + 20px;
-                                    root.context-y = clamp(120px + idx * 64px + root.list-scroll-y, 90px, 360px);
+                                    root.context-y = clamp(120px + clip.real-index * 64px + root.list-scroll-y, 90px, 360px);
                                     root.active-overlay = "context";
                                 }
                             }
@@ -1124,6 +1136,7 @@ export component AppWindow inherits Window {
                 pref-lang: root.pref-lang;
                 pref-startup: root.pref-startup;
                 pref-disable-win-clip: root.pref-disable-win-clip;
+                pref-elevated-mode: root.pref-elevated-mode;
                 pref-theme: root.pref-theme;
                 pref-material: root.pref-material;
                 pref-accent: root.pref-accent;
@@ -1145,6 +1158,7 @@ export component AppWindow inherits Window {
                 set-lang(l) => { root.set-lang(l); }
                 toggle-startup => { root.set-startup-toggle(); }
                 toggle-disable-win-clip => { root.toggle-disable-win-clip(); }
+                toggle-elevated-mode => { root.toggle-elevated-mode(); }
                 set-theme(th) => { root.set-theme(th); }
                 set-material(m) => { root.set-material(m); }
                 set-accent(a) => { root.set-accent(a); }

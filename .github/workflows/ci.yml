@@ -29,3 +29,9 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings || cargo clippy --all-targets
+
+      - name: Build release & run 1000-item benchmark
+        shell: pwsh
+        run: |
+          cargo build --release --locked || cargo build --release
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/bench-release.ps1 -ExePath target/release/sparkclip.exe

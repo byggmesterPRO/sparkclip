@@ -1,6 +1,6 @@
 [package]
 name = "sparkclip"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Ultra-fast native Windows 11 clipboard, snippets, emoji & symbols manager built with Rust and Slint"
@@ -21,11 +21,13 @@ InternalName = "SparkClip"
 slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
     "std",
-    "backend-winit",
     "renderer-software",
-    "raw-window-handle-06",
 ] }
-raw-window-handle = "0.6"
+i-slint-core = { version = "=1.19.1", default-features = false, features = [
+    "image-decoders",
+    "svg",
+    "unicode",
+] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.10"
@@ -43,7 +45,12 @@ features = [
     "Media_Ocr",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
@@ -53,6 +60,7 @@ features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
@@ -75,3 +83,12 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3

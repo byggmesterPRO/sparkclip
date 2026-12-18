@@ -99,29 +99,32 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<RgbaImage> {
 pub fn rgba_to_dib(img: &RgbaImage) -> Vec<u8> {
     let w = img.width();
     let h = img.height();
-    let image_size = w * h * 4;
-    let mut out = Vec::with_capacity(40 + image_size as usize);
+    let row_bytes = (w as usize) * 4;
+    let image_size = row_bytes * (h as usize);
+    let mut out = vec![0u8; 40 + image_size];
 
     // BITMAPINFOHEADER (40 bytes)
-    out.extend_from_slice(&40u32.to_le_bytes()); // biSize
-    out.extend_from_slice(&(w as i32).to_le_bytes()); // biWidth
-    out.extend_from_slice(&(h as i32).to_le_bytes()); // biHeight (positive = bottom-up)
-    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
-    out.extend_from_slice(&image_size.to_le_bytes()); // biSizeImage
-    out.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
-    out.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+    out[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+    out[4..8].copy_from_slice(&(w as i32).to_le_bytes()); // biWidth
+    out[8..12].copy_from_slice(&(h as i32).to_le_bytes()); // biHeight (positive = bottom-up)
+    out[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out[16..20].copy_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    out[20..24].copy_from_slice(&(image_size as u32).to_le_bytes()); // biSizeImage
 
-    for y in (0..h).rev() {
-        for x in 0..w {
-            let p = img.get_pixel(x, y).0;
-            out.push(p[2]); // B
-            out.push(p[1]); // G
-            out.push(p[0]); // R
-            out.push(p[3]); // A
+    let raw = img.as_raw();
+    if row_bytes > 0 {
+        for (src_row, dst_row) in raw
+            .chunks_exact(row_bytes)
+            .rev()
+            .zip(out[40..].chunks_exact_mut(row_bytes))
+        {
+            for (src, dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                dst[0] = src[2]; // B
+                dst[1] = src[1]; // G
+                dst[2] = src[0]; // R
+                dst[3] = src[3]; // A
+            }
         }
     }
     out
