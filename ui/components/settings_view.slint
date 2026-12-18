@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { I18n } from "../i18n.slint";
 import { ControlButton, IconButton, KeyCap, SegmentButton, ToggleSwitch } from "common.slint";
 import { SubHeader } from "preview_view.slint";
-import { ScrollView } from "std-widgets.slint";
+import { SmoothScroll } from "smooth_scroll.slint";
 
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
@@ -115,6 +115,7 @@ export component SettingsView inherits VerticalLayout {
     in property <string> pref-position: "cursor";
     in property <string> pref-lang: "uk";
     in property <bool> pref-startup: false;
+    in property <bool> pref-disable-win-clip: false;
     in property <string> pref-theme: "system";
     in property <string> pref-material: "mica";
     in property <string> pref-accent: "auto";
@@ -135,6 +136,7 @@ export component SettingsView inherits VerticalLayout {
     callback cycle-position();
     callback set-lang(string);
     callback toggle-startup();
+    callback toggle-disable-win-clip();
     callback set-theme(string);
     callback set-material(string);
     callback set-accent(string);
@@ -154,7 +156,7 @@ export component SettingsView inherits VerticalLayout {
         back => { root.back(); }
     }
 
-    ScrollView {
+    SmoothScroll {
         vertical-stretch: 1;
 
         VerticalLayout {
@@ -231,6 +233,16 @@ export component SettingsView inherits VerticalLayout {
                     y: (parent.height - self.height) / 2;
                     checked: pref-startup;
                     toggled => { root.toggle-startup(); }
+                }
+            }
+
+            SettingRow {
+                label: I18n.set-disable-win-clip;
+                subtitle: I18n.set-disable-win-clip-sub;
+                ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: pref-disable-win-clip;
+                    toggled => { root.toggle-disable-win-clip(); }
                 }
             }
 
@@ -514,7 +526,7 @@ export component SettingsView inherits VerticalLayout {
             Rectangle { height: 10px; }
 
             Text {
-                text: I18n.version-hint;
+                text: "SparkClip v" + root.current-version + I18n.version-hint-tail;
                 font-family: Theme.ui-font;
                 font-size: 12px;
                 color: Theme.muted;
@@ -538,7 +550,7 @@ export component ExcludedAppsView inherits VerticalLayout {
         back => { root.back(); }
     }
 
-    ScrollView {
+    SmoothScroll {
         vertical-stretch: 1;
         VerticalLayout {
             padding: 20px;
@@ -662,7 +674,7 @@ export component ShortcutsView inherits VerticalLayout {
         back => { root.back(); }
     }
 
-    ScrollView {
+    SmoothScroll {
         vertical-stretch: 1;
         VerticalLayout {
             padding-left: 20px;
@@ -764,7 +776,7 @@ export component UpdateView inherits VerticalLayout {
                 background: Theme.surface-inset;
                 clip: true;
 
-                ScrollView {
+                SmoothScroll {
                     width: 100%;
                     height: 100%;
                     VerticalLayout {

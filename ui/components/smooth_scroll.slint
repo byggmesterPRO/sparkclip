@@ -1,0 +1,100 @@
+import { Theme } from "../theme.slint";
+
+/// Smooth inertial 60 FPS vertical scroll container with thin Fluent 2 overlay scrollbar.
+export component SmoothScroll inherits Rectangle {
+    in-out property <length> scroll-y: 0px;
+    out property <length> visible-height: self.height;
+
+    property <length> content-h: content-box.preferred-height;
+    property <length> max-scroll: max(0px, content-h - self.height);
+    property <bool> dragging: false;
+    property <length> drag-start-y: 0px;
+    property <length> drag-start-scroll: 0px;
+
+    // Clamped & smoothly interpolated offset for silky scrolling
+    property <length> target-y: clamp(root.scroll-y, -root.max-scroll, 0px);
+    property <length> rendered-y: root.target-y;
+    animate rendered-y {
+        duration: (root.dragging || Theme.reduce-motion) ? 0ms : 135ms;
+        easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+    }
+
+    clip: true;
+
+    wheel-ta := TouchArea {
+        scroll-event(ev) => {
+            if root.max-scroll <= 0px {
+                return reject;
+            }
+            if ev.delta-y != 0px {
+                root.scroll-y = clamp(root.target-y + ev.delta-y * 1.15, -root.max-scroll, 0px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    content-box := VerticalLayout {
+        x: 0px;
+        y: root.rendered-y;
+        width: parent.width;
+        alignment: start;
+        @children
+    }
+
+    // Ultra-thin Fluent 2 overlay scrollbar
+    if root.max-scroll > 0px: Rectangle {
+        x: parent.width - 10px;
+        y: 4px;
+        width: 10px;
+        height: parent.height - 8px;
+
+        property <length> track-h: self.height;
+        property <length> thumb-h: max(28px, track-h * (parent.height / max(1px, root.content-h)));
+        property <length> thumb-travel: max(1px, track-h - thumb-h);
+        property <float> scroll-ratio: root.max-scroll > 0px ? (-root.rendered-y / root.max-scroll) : 0.0;
+
+        Rectangle {
+            x: (parent.width - self.width) - 2px;
+            y: clamp(parent.scroll-ratio * parent.thumb-travel, 0px, parent.thumb-travel);
+            width: (sb-ta.has-hover || root.dragging) ? 5px : 3px;
+            height: parent.thumb-h;
+            border-radius: self.width / 2;
+            background: (sb-ta.has-hover || root.dragging)
+                ? Theme.muted.with-alpha(0.78)
+                : Theme.muted.with-alpha(0.42);
+            animate width { duration: Theme.hover-time; }
+            animate background { duration: Theme.hover-time; }
+        }
+
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left {
+                    if ev.kind == PointerEventKind.down {
+                        root.dragging = true;
+                        root.drag-start-y = self.mouse-y;
+                        root.drag-start-scroll = root.target-y;
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.dragging = false;
+                    }
+                }
+            }
+            moved => {
+                if root.dragging && root.max-scroll > 0px {
+                    let dy = self.mouse-y - root.drag-start-y;
+                    let delta-scroll = dy * (root.max-scroll / parent.thumb-travel);
+                    root.scroll-y = clamp(root.drag-start-scroll - delta-scroll, -root.max-scroll, 0px);
+                }
+            }
+            scroll-event(ev) => {
+                if root.max-scroll <= 0px { return reject; }
+                if ev.delta-y != 0px {
+                    root.scroll-y = clamp(root.target-y + ev.delta-y * 1.15, -root.max-scroll, 0px);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}

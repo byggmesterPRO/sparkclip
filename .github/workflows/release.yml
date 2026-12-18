@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release-windows:
@@ -66,6 +68,15 @@ jobs:
             "$((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower())  $zip"
           )
           $lines -join "`n" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
+
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/SparkClip-Setup-v*.exe
+            dist/sparkclip.exe
+            dist/sparkclip-${{ github.ref_name }}-windows-x64.zip
+            dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

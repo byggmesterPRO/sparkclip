@@ -71,6 +71,8 @@ Download `SparkClip-Setup-vX.Y.Z.exe` from [**GitHub Releases**](https://github.
 ### Option 2: Portable Single-EXE
 Download `sparkclip.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest) and run it anywhere. Pass `--minimized` to launch straight into the system tray.
 
+> **Supply-Chain Trust:** Every binary and installer is built directly on GitHub-hosted `windows-latest` runners from public source, accompanied by `SHA256SUMS.txt` and cryptographic **GitHub Build Provenance Attestations (SLSA)**.
+
 ---
 
 ## Keyboard Shortcuts

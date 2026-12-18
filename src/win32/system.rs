@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::{BOOL, PCWSTR, w};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -116,6 +116,30 @@ pub fn read_reduce_motion() -> bool {
     false
 }
 
+pub fn is_autostart_enabled() -> bool {
+    let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let name = w!("SparkClip");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey).is_ok() {
+            let mut size: u32 = 0;
+            let mut reg_type = REG_SZ;
+            let ok = RegQueryValueExW(
+                hkey,
+                name,
+                None,
+                Some(&mut reg_type),
+                None,
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            return ok && size > 2;
+        }
+    }
+    false
+}
+
 pub fn set_autostart(enabled: bool) -> bool {
     let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     let name = w!("SparkClip");
@@ -140,6 +164,63 @@ pub fn set_autostart(enabled: bool) -> bool {
             let _ = RegDeleteValueW(hkey, name);
             true
         };
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+pub fn is_windows_clipboard_history_disabled() -> bool {
+    let subkey = w!("Software\\Microsoft\\Clipboard");
+    let value = w!("EnableClipboardHistory");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey).is_ok() {
+            let mut data: u32 = 1;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            let mut reg_type = REG_DWORD;
+            let ok = RegQueryValueExW(
+                hkey,
+                value,
+                None,
+                Some(&mut reg_type),
+                Some(&mut data as *mut u32 as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok {
+                return data == 0;
+            }
+        }
+    }
+    false
+}
+
+pub fn set_windows_clipboard_history_disabled(disable: bool) -> bool {
+    let subkey = w!("Software\\Microsoft\\Clipboard");
+    let value = w!("EnableClipboardHistory");
+    unsafe {
+        let mut hkey = HKEY::default();
+        let created = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey,
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if created.is_err() {
+            return false;
+        }
+        let val: u32 = if disable { 0 } else { 1 };
+        let bytes = std::slice::from_raw_parts(
+            &val as *const u32 as *const u8,
+            std::mem::size_of::<u32>(),
+        );
+        let ok = RegSetValueExW(hkey, value, Some(0), REG_DWORD, Some(bytes)).is_ok();
         let _ = RegCloseKey(hkey);
         ok
     }

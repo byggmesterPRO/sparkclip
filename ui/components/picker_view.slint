@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { CategoryTabData, GlyphRowData } from "../models.slint";
-import { ScrollView } from "std-widgets.slint";
+import { SmoothScroll } from "smooth_scroll.slint";
 
 component CategoryIcon inherits Image {
     in property <string> name;
@@ -92,9 +92,9 @@ export component PickerView inherits VerticalLayout {
         }
     }
 
-    sv := ScrollView {
+    sv := SmoothScroll {
         vertical-stretch: 1;
-        content-y <=> root.scroll-y;
+        scroll-y <=> root.scroll-y;
 
         VerticalLayout {
             padding-left: 12px;

@@ -24,8 +24,9 @@ use crate::win32::paste::{capture_foreground_window, paste_into_window};
 use crate::win32::save_dialog::save_png_dialog;
 use crate::win32::service::{acquire_single_instance, start_background_service, ServiceEvent, ServiceHandle};
 use crate::win32::system::{
-    open_in_explorer, open_shell_path, read_reduce_motion, read_system_accent,
-    read_system_dark_mode, set_autostart,
+    is_autostart_enabled, is_windows_clipboard_history_disabled, open_in_explorer,
+    open_shell_path, read_reduce_motion, read_system_accent, read_system_dark_mode, set_autostart,
+    set_windows_clipboard_history_disabled,
 };
 use crate::win32::window::{
     apply_dwm_appearance, configure_popup_window, hide_popup, position_and_show_popup,
@@ -200,6 +201,7 @@ impl Controller {
         app.set_pref_position(self.config.position.as_str().into());
         app.set_pref_lang(self.config.lang.as_str().into());
         app.set_pref_startup(self.config.startup);
+        app.set_pref_disable_win_clip(self.config.disable_win_clipboard);
         app.set_pref_theme(self.config.theme.as_str().into());
         app.set_pref_material(self.config.material.as_str().into());
         app.set_pref_accent(self.config.accent.as_str().into());
@@ -1007,7 +1009,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "-m");
 
-    let config = Config::load();
+    let mut config = Config::load();
+    config.startup = is_autostart_enabled();
+    config.disable_win_clipboard = is_windows_clipboard_history_disabled();
     let db = Arc::new(Mutex::new(
         Database::open(&Config::db_path(), &Config::images_dir())
             .expect("Failed to open SparkClip SQLite database"),
@@ -1966,6 +1970,34 @@ fn main() -> Result<(), slint::PlatformError> {
             if set_autostart(next) {
                 c.config.startup = next;
                 let _ = c.config.save();
+            }
+            c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_toggle_disable_win_clip(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let next = !c.config.disable_win_clipboard;
+            if set_windows_clipboard_history_disabled(next) {
+                c.config.disable_win_clipboard = next;
+                let _ = c.config.save();
+                let msg = if next {
+                    c.t(
+                        "Вбудований Windows Win+V вимкнено",
+                        "Built-in Windows Win+V disabled",
+                    )
+                    .to_string()
+                } else {
+                    c.t(
+                        "Вбудований Windows Win+V увімкнено",
+                        "Built-in Windows Win+V re-enabled",
+                    )
+                    .to_string()
+                };
+                c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
             }
             c.sync_settings_props(&app);
         });

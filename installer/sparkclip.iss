@@ -2,7 +2,7 @@
 ; Compiles cleanly on GitHub Actions windows-latest (`iscc /DAppVersion=0.1.0 installer/sparkclip.iss`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 
 #define AppName "SparkClip"
@@ -45,6 +45,8 @@ Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 [CustomMessages]
 english.AutoStart=Start SparkClip automatically with Windows (recommended)
 ukrainian.AutoStart=Запускати SparkClip разом із Windows (рекомендовано)
+english.DisableWinClip=Disable built-in Windows Win+V history (frees ~150-900 MB RAM)
+ukrainian.DisableWinClip=Вимкнути вбудовану історію Windows Win+V (звільняє ~150-900 МБ RAM)
 english.StartMenuIcon=Create a Start Menu shortcut
 ukrainian.StartMenuIcon=Створити ярлик у меню «Пуск»
 english.DesktopIcon=Create a Desktop shortcut
@@ -56,6 +58,7 @@ ukrainian.DeleteUserData=Видалити також збережену істо
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "disablewinclip"; Description: "{cm:DisableWinClip}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "startmenu"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -69,6 +72,7 @@ Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SparkClip"; ValueData: """{app}\{#AppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Clipboard"; ValueType: dword; ValueName: "EnableClipboardHistory"; ValueData: "0"; Tasks: disablewinclip
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchAfter}"; Flags: nowait postinstall skipifsilent
@@ -108,6 +112,8 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    { Cleanly restore built-in Windows clipboard history if it was disabled }
+    RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\Microsoft\Clipboard', 'EnableClipboardHistory', 1);
     if not UninstallSilent then
     begin
       Msg := CustomMessage('DeleteUserData');
