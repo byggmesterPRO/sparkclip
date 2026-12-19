@@ -2,6 +2,21 @@
 
 All notable changes to **SparkClip** are documented in this file.
 
+## [0.1.3] - 2026-12-19
+
+### Highlights
+Adds a **native WiX v5 Windows Installer (`.msi`)** with clean installation option checkboxes (eliminating Inno Setup heuristic false positives: **1/61** on VirusTotal vs 5/68), a **3-mode SHA-256 verified auto-updater**, and a **smart one-time Administrator Mode tip**.
+
+### Installers & Auto-Updater
+- **Native WiX v5 `.msi` Installer (`SparkClip-v0.1.3-x64.msi`):** Per-user Windows Installer shipped alongside the bilingual EN/UK Inno Setup `.exe` and portable `.zip`/`.exe`. Features branded artwork and a clean **Installation Options** checkbox dialog (Start with Windows, Disable built-in Windows `Win+V`, Start Menu shortcut, optional Desktop shortcut) plus automatic upgrade and clean uninstall.
+- **3-Mode SHA-256 Verified Auto-Updater:** Automatically detects whether SparkClip was installed via **MSI** (`msiexec /passive`), **Inno Setup** (`/SILENT`), or **Portable** (`--apply-update`), verifies `SHA256SUMS.txt`, and relaunches seamlessly.
+
+### Usability & Fixes
+- **Contextual One-Time Administrator Mode Tip:** When running non-elevated and invoked from an elevated window (Task Manager, Admin PowerShell/Terminal, Argus), SparkClip shows a subtle dismissible one-time banner linking directly to **Settings** so users immediately know how to enable `Win+V` over Admin apps.
+- **Windows PE Metadata Fix:** Replaced the UTF-8 em-dash in `FileDescription` with a plain ASCII hyphen to prevent `â€”` mojibake in Windows file properties.
+
+---
+
 ## [0.1.2] - 2026-12-18
 
 ### Highlights

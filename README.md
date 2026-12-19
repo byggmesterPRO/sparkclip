@@ -65,12 +65,11 @@ SparkClip is a **single standalone ~11 MB Windows binary** powered by native Win
 ## Quick Install
 
 ### Option 1: Windows Installer *(Recommended)*
-Download `SparkClip-Setup-vX.Y.Z.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest):
-- Installs **without admin rights** (`%LOCALAPPDATA%\Programs\SparkClip`).
-- English & Ukrainian installer UI (defaults to English).
-- Choose **Start with Windows** (on by default), optional **Work in Administrator windows** (off by default — prompts UAC once to register a Scheduled Task), Start Menu shortcut, and optional Desktop icon.
+Download either installer from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest):
+- **`SparkClip-vX.Y.Z-x64.msi`** — Native WiX Windows Installer (per-user, no admin required) with clean checkboxes for **Start with Windows**, **Disable built-in Windows Win+V**, and shortcuts *(also used by Rustyard)*.
+- **`SparkClip-Setup-vX.Y.Z.exe`** — Bilingual English & Ukrainian Inno Setup installer (auto-detects Windows locale), including an optional **Work in Administrator windows** checkbox.
 
-### Option 2: Portable Single-EXE
+### Option 2: Portable Single-EXE / ZIP
 Download `sparkclip.exe` from [**GitHub Releases**](https://github.com/rostikowb/sparkclip/releases/latest) and run it anywhere. Pass `--minimized` to launch straight into the system tray.
 
 > **Windows SmartScreen & Supply-Chain Trust:** Because SparkClip is a free, independent open-source project without a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run — click **More info → Run anyway** to proceed. Every binary and installer is compiled directly from this repository's public source code on GitHub-hosted `windows-latest` runners (never uploaded from a local machine) and ships with `SHA256SUMS.txt` plus cryptographic **GitHub Build Provenance Attestations (SLSA)** — or you can [build from source](#build-from-source) yourself.

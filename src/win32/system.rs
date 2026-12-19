@@ -4,7 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
@@ -12,10 +12,13 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    GetWindowThreadProcessId, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -153,6 +156,67 @@ pub fn is_registry_autostart_enabled() -> bool {
 
 pub fn is_autostart_enabled() -> bool {
     is_registry_autostart_enabled()
+}
+
+pub fn is_installed_via_msi() -> bool {
+    let subkey = w!("Software\\SparkClip\\Install");
+    let value = w!("MsiInstalled");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey).is_ok() {
+            let mut data: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            let mut reg_type = REG_DWORD;
+            let ok = RegQueryValueExW(
+                hkey,
+                value,
+                None,
+                Some(&mut reg_type),
+                Some(&mut data as *mut u32 as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            return ok && data == 1;
+        }
+    }
+    false
+}
+
+/// Returns true if the process owning `hwnd_raw` runs elevated (or denies token inspection under UIPI).
+pub fn is_window_elevated(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true;
+        };
+        let mut token = HANDLE::default();
+        if OpenProcessToken(proc, TOKEN_QUERY, &mut token).is_err() {
+            let _ = CloseHandle(proc);
+            return true;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        let _ = CloseHandle(proc);
+        ok && elev.TokenIsElevated != 0
+    }
 }
 
 pub fn is_running_elevated() -> bool {

@@ -1,0 +1,210 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="SparkClip"
+           Manufacturer="SparkClip Contributors"
+           Version="$(var.AppVersion)"
+           UpgradeCode="8D6B4F7A-9C1E-42B1-9F60-4C6B7E52A8D1"
+           Scope="perUser"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="SparkClip - Native Windows 11 Clipboard Manager"
+                        Manufacturer="SparkClip Contributors" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of SparkClip is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.RepoRoot)\assets\sparkclip.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/rostikowb/sparkclip" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/rostikowb/sparkclip/releases" />
+
+    <!-- Checkbox option defaults (unchecked = omit Property) -->
+    <Property Id="OPT_AUTOSTART" Value="1" />
+    <Property Id="OPT_DISABLE_WINCLIP" Value="1" />
+    <Property Id="OPT_STARTMENU" Value="1" />
+
+    <util:CloseApplication Id="CloseSparkClip"
+                           Target="sparkclip.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.RepoRoot)\installer\wix\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.RepoRoot)\installer\wix\dialog.bmp" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.RepoRoot)\installer\wix\license.rtf" />
+
+    <!-- Optional launch after interactive install -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch SparkClip" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#SparkClipExe]" />
+    <CustomAction Id="LaunchApplication"
+                  DllEntry="WixShellExec"
+                  Impersonate="yes"
+                  BinaryRef="Wix4UtilCA_X64" />
+
+    <!-- Auto-relaunch quietly after passive/silent auto-update -->
+    <CustomAction Id="LaunchAfterSilentUpgrade"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]sparkclip.exe&quot; --minimized"
+                  Execute="immediate"
+                  Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="LaunchAfterSilentUpgrade"
+              After="InstallFinalize"
+              Condition="UILevel &lt; 5 AND NOT (REMOVE=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="SparkClip Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="260" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Installation Options" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose how SparkClip integrates with Windows 11." />
+
+        <Control Id="ChkAutoStart" Type="CheckBox" X="24" Y="62" Width="320" Height="16"
+                 Property="OPT_AUTOSTART" CheckBoxValue="1"
+                 Text="Start SparkClip automatically with Windows (recommended)" />
+        <Control Id="SubAutoStart" Type="Text" X="40" Y="78" Width="304" Height="14" Transparent="yes" NoPrefix="yes"
+                 Text="Launches quietly in the system tray (~4-6 MB RAM, 0% idle CPU)." />
+
+        <Control Id="ChkDisableWinClip" Type="CheckBox" X="24" Y="100" Width="320" Height="16"
+                 Property="OPT_DISABLE_WINCLIP" CheckBoxValue="1"
+                 Text="Disable built-in Windows Win+V history" />
+        <Control Id="SubDisableWinClip" Type="Text" X="40" Y="116" Width="304" Height="14" Transparent="yes" NoPrefix="yes"
+                 Text="Frees ~150-900 MB RAM used by Windows TextInputHost.exe." />
+
+        <Control Id="ChkStartMenu" Type="CheckBox" X="24" Y="138" Width="320" Height="16"
+                 Property="OPT_STARTMENU" CheckBoxValue="1"
+                 Text="Create a Start Menu shortcut" />
+        <Control Id="SubStartMenu" Type="Text" X="40" Y="154" Width="304" Height="14" Transparent="yes" NoPrefix="yes"
+                 Text="Adds SparkClip to your Windows Start Menu." />
+
+        <Control Id="ChkDesktop" Type="CheckBox" X="24" Y="176" Width="320" Height="16"
+                 Property="OPT_DESKTOP" CheckBoxValue="1"
+                 Text="Create a Desktop shortcut" />
+        <Control Id="SubDesktop" Type="Text" X="40" Y="192" Width="304" Height="14" Transparent="yes" NoPrefix="yes"
+                 Text="Places a SparkClip icon on your Desktop." />
+
+        <Control Id="AdminTip" Type="Text" X="24" Y="212" Width="322" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="Tip: To intercept Win+V inside Administrator apps (Task Manager, Argus), enable Administrator Mode in SparkClip Settings." />
+
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" Order="1" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="1" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" Order="1" />
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="InstallDirDlg"
+               Control="Next"
+               Event="NewDialog"
+               Value="OptionsDlg"
+               Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;"
+               Order="10" />
+
+      <Publish Dialog="VerifyReadyDlg"
+               Control="Back"
+               Event="NewDialog"
+               Value="OptionsDlg"
+               Condition="NOT Installed"
+               Order="10" />
+
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="SparkClip" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="MainComponents" Directory="INSTALLFOLDER">
+      <Component Id="SparkClipBinary" Guid="A3E6F8D2-4B7C-4F1E-9A55-7D2E1B3C4F01">
+        <File Id="SparkClipExe" Source="$(var.ExePath)" />
+        <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\SparkClip\Install"
+                       Name="MsiInstalled"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="AutoStartComponent" Directory="INSTALLFOLDER" Guid="B4F7A9E3-5C8D-402F-AB66-8E3F2C4D5002" Condition="OPT_AUTOSTART = 1">
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="SparkClip"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]sparkclip.exe&quot; --minimized"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DisableWinClipComponent" Directory="INSTALLFOLDER" Guid="C5A8B0F4-6D9E-4130-BC77-9F403D5E6103" Condition="OPT_DISABLE_WINCLIP = 1">
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Clipboard"
+                     Name="EnableClipboardHistory"
+                     Type="integer"
+                     Value="0"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="StartMenuShortcutComponent" Directory="ProgramMenuFolder" Guid="D6B9C105-7E0F-4241-CD88-A0514E6F7204" Condition="OPT_STARTMENU = 1">
+      <Shortcut Id="StartMenuShortcut"
+                Name="SparkClip"
+                Description="Native Windows 11 Clipboard Manager"
+                Target="[INSTALLFOLDER]sparkclip.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\SparkClip\Install"
+                     Name="StartMenuShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Guid="E7C0D216-8F10-4352-DE99-B1625F708305" Condition="OPT_DESKTOP = 1">
+      <Shortcut Id="DesktopShortcut"
+                Name="SparkClip"
+                Description="Native Windows 11 Clipboard Manager"
+                Target="[INSTALLFOLDER]sparkclip.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\SparkClip\Install"
+                     Name="DesktopShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Feature Id="MainApp" Title="SparkClip" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="MainComponents" />
+      <ComponentRef Id="AutoStartComponent" />
+      <ComponentRef Id="DisableWinClipComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+  </Package>
+</Wix>

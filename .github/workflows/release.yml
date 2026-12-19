@@ -59,15 +59,27 @@ jobs:
           & $iscc "/DAppVersion=$ver" "installer/sparkclip.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Build WiX MSI installer
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+          wix build -arch x64 -d "AppVersion=$ver.0" -d "ExePath=dist/sparkclip.exe" -d "RepoRoot=." -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -o "dist/SparkClip-v$ver-x64.msi" "installer/wix/sparkclip.wxs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package portable zip & compute SHA256SUMS
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart('v')
           Compress-Archive -Path "dist/sparkclip.exe","dist/LICENSE","dist/README.md" -DestinationPath "dist/sparkclip-$tag-windows-x64.zip" -Force
+          $msi = "SparkClip-v$ver-x64.msi"
           $setup = "SparkClip-Setup-v$ver.exe"
           $zip = "sparkclip-$tag-windows-x64.zip"
           $lines = @(
+            "$((Get-FileHash "dist/$msi" -Algorithm SHA256).Hash.ToLower())  $msi",
             "$((Get-FileHash "dist/$setup" -Algorithm SHA256).Hash.ToLower())  $setup",
             "$((Get-FileHash "dist/sparkclip.exe" -Algorithm SHA256).Hash.ToLower())  sparkclip.exe",
             "$((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower())  $zip"
@@ -78,6 +90,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
+            dist/SparkClip-v*-x64.msi
             dist/SparkClip-Setup-v*.exe
             dist/sparkclip.exe
             dist/sparkclip-${{ github.ref_name }}-windows-x64.zip
@@ -98,7 +111,7 @@ jobs:
           $bench = Get-Content -Raw -Encoding UTF8 "dist/BENCHMARK.md"
           $footer = @(
             '### Verification & Checksums',
-            'All binaries and the installer are built directly from this repository on GitHub-hosted `windows-latest` runners and include cryptographic **SLSA Build Provenance Attestations** + `SHA256SUMS.txt`.'
+            'All binaries and installers (`.msi` and `.exe`) are built directly from this repository on GitHub-hosted `windows-latest` runners and include cryptographic **SLSA Build Provenance Attestations** + `SHA256SUMS.txt`.'
           ) -join "`n"
           $body = @($notes, "---", $bench.Trim(), "---", $footer) -join "`n`n"
           Set-Content -Path "dist/RELEASE_NOTES.md" -Value $body -Encoding UTF8
@@ -109,6 +122,7 @@ jobs:
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
           files: |
+            dist/SparkClip-v*-x64.msi
             dist/SparkClip-Setup-v*.exe
             dist/sparkclip.exe
             dist/sparkclip-${{ github.ref_name }}-windows-x64.zip

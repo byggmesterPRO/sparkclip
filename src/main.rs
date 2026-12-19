@@ -28,7 +28,8 @@ use crate::win32::service::{
 };
 use crate::win32::system::{
     install_elevated_task, is_autostart_enabled, is_elevated_task_enabled,
-    is_registry_autostart_enabled, is_running_elevated, is_windows_clipboard_history_disabled,
+    is_registry_autostart_enabled, is_running_elevated, is_window_elevated,
+    is_windows_clipboard_history_disabled,
     launch_elevated_self, open_in_explorer, open_shell_path, read_reduce_motion,
     read_system_accent, read_system_dark_mode, remove_elevated_task, set_autostart,
     set_windows_clipboard_history_disabled,
@@ -772,6 +773,15 @@ impl Controller {
         app.set_list_scroll_y(0.0);
         app.set_picker_scroll_y(0.0);
         app.set_pointer_active(true);
+
+        if !self.config.elevated_mode
+            && !self.config.dismissed_admin_tip
+            && !is_running_elevated()
+            && self.prev_hwnd != 0
+            && is_window_elevated(self.prev_hwnd)
+        {
+            app.set_show_admin_tip(true);
+        }
 
         self.render_current_section(app);
         position_and_show_popup(
@@ -2339,6 +2349,32 @@ fn main() -> Result<(), slint::PlatformError> {
                 c.show_notice(&app, msg, false, false, app.as_weak(), &ctrl);
             }
             c.sync_settings_props(&app);
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_open_admin_tip_settings(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.dismissed_admin_tip = true;
+            let _ = c.config.save();
+            app.set_show_admin_tip(false);
+            c.config.elevated_mode = is_running_elevated() || is_elevated_task_enabled();
+            c.config.startup = is_registry_autostart_enabled() || c.config.elevated_mode;
+            c.sync_settings_props(&app);
+            app.set_page("settings".into());
+        });
+    }
+    {
+        let ctrl = Rc::clone(&ctrl);
+        let weak = app.as_weak();
+        app.on_dismiss_admin_tip(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.config.dismissed_admin_tip = true;
+            let _ = c.config.save();
+            app.set_show_admin_tip(false);
         });
     }
     {

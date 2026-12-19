@@ -28,6 +28,8 @@ pub struct ReleaseInfo {
     pub tag: String,
     pub changelog: String,
     pub html_url: String,
+    pub msi_url: Option<String>,
+    pub msi_name: Option<String>,
     pub installer_url: Option<String>,
     pub installer_name: Option<String>,
     pub portable_url: Option<String>,
@@ -123,6 +125,8 @@ pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
         return Ok(None);
     }
 
+    let mut msi_url = None;
+    let mut msi_name = None;
     let mut installer_url = None;
     let mut installer_name = None;
     let mut portable_url = None;
@@ -133,6 +137,9 @@ pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
         let lower = asset.name.to_ascii_lowercase();
         if lower == "sha256sums.txt" {
             checksums_url = Some(asset.browser_download_url);
+        } else if lower.starts_with("sparkclip-") && lower.ends_with(".msi") {
+            msi_name = Some(asset.name);
+            msi_url = Some(asset.browser_download_url);
         } else if lower.starts_with("sparkclip-setup-") && lower.ends_with(".exe") {
             installer_name = Some(asset.name);
             installer_url = Some(asset.browser_download_url);
@@ -154,6 +161,8 @@ pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
         tag: gh.tag_name,
         changelog,
         html_url: gh.html_url,
+        msi_url,
+        msi_name,
         installer_url,
         installer_name,
         portable_url,
@@ -163,9 +172,15 @@ pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
 }
 
 pub fn download_and_launch_update(info: &ReleaseInfo) -> Result<(), String> {
-    let use_installer = is_installed_via_setup() && info.installer_url.is_some();
+    let use_msi = crate::win32::system::is_installed_via_msi() && info.msi_url.is_some();
+    let use_installer = !use_msi && is_installed_via_setup() && info.installer_url.is_some();
 
-    let (asset_url, asset_name) = if use_installer {
+    let (asset_url, asset_name) = if use_msi {
+        (
+            info.msi_url.as_deref().ok_or("Missing MSI asset")?,
+            info.msi_name.as_deref().ok_or("Missing MSI name")?,
+        )
+    } else if use_installer {
         (
             info.installer_url.as_deref().ok_or("Missing installer asset")?,
             info.installer_name.as_deref().ok_or("Missing installer name")?,
@@ -202,7 +217,17 @@ pub fn download_and_launch_update(info: &ReleaseInfo) -> Result<(), String> {
         f.write_all(&binary_bytes).map_err(|e| format!("write temp: {e}"))?;
     }
 
-    if use_installer {
+    if use_msi {
+        Command::new("msiexec.exe")
+            .args([
+                "/i",
+                &downloaded_path.to_string_lossy(),
+                "/passive",
+                "/norestart",
+            ])
+            .spawn()
+            .map_err(|e| format!("launch msiexec: {e}"))?;
+    } else if use_installer {
         Command::new(&downloaded_path)
             .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
             .spawn()
@@ -422,9 +447,14 @@ mod tests {
     #[test]
     fn parses_sha256_manifest() {
         let manifest = "\
+a53818bbb4cb1f05cbc9328c37fef4257a1cbaa903abc221c4ec37a31ca29311  SparkClip-v0.2.0-x64.msi
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  SparkClip-Setup-v0.2.0.exe
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  sparkclip.exe
 ";
+        assert_eq!(
+            parse_sha256sums(manifest, "SparkClip-v0.2.0-x64.msi").as_deref(),
+            Some("a53818bbb4cb1f05cbc9328c37fef4257a1cbaa903abc221c4ec37a31ca29311")
+        );
         assert_eq!(
             parse_sha256sums(manifest, "SparkClip-Setup-v0.2.0.exe").as_deref(),
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
